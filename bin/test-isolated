@@ -1,0 +1,11 @@
+#!/bin/bash
+# Runs the tests cut off from the desktop: no Wayland or X display to reach, a
+# private D-Bus session (no notification, no portal, no clipboard of the user's),
+# and Qt's offscreen platform. Arguments go to the test binary.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cmake --build "$root/build" -j"$(nproc)" >/dev/null
+exec env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_SESSION_TYPE \
+  QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 \
+  XDG_RUNTIME_DIR="$(mktemp -d)" \
+  dbus-run-session -- "$root/build/mxchat_tests" "$@"

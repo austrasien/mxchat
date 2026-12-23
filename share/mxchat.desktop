@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Messages X
+Name[fr]=Messages X
+Comment=SimpleX chats from your phone, keyboard first
+Comment[fr]=Les chats SimpleX du téléphone, au clavier
+Exec=mxchat
+Icon=mxchat
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=simplex;chat;messages;
+StartupWMClass=mxchat

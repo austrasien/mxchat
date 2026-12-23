@@ -1,0 +1,20 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="ChatRow.qml">ChatRow.qml</file>
+        <file alias="Avatar.qml">Avatar.qml</file>
+        <file alias="MessageLine.qml">MessageLine.qml</file>
+        <file alias="ConnectPane.qml">ConnectPane.qml</file>
+        <file alias="SwitcherPopup.qml">SwitcherPopup.qml</file>
+        <file alias="HelpPopup.qml">HelpPopup.qml</file>
+        <file alias="HeaderButton.qml">HeaderButton.qml</file>
+        <file alias="ReactionPicker.qml">ReactionPicker.qml</file>
+        <file alias="ListsPopup.qml">ListsPopup.qml</file>
+        <file alias="SearchPopup.qml">SearchPopup.qml</file>
+        <file alias="MembersPopup.qml">MembersPopup.qml</file>
+        <file alias="CallBar.qml">CallBar.qml</file>
+        <file alias="mxchat.svg">../share/mxchat.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/fr.json">i18n/fr.json</file>
+    </qresource>
+</RCC>

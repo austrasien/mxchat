@@ -1,0 +1,318 @@
+#pragma once
+
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QLockFile>
+#include <QObject>
+#include <QSet>
+#include <QStringList>
+#include <QTimer>
+#include <QDesktopServices>
+#include <QUrl>
+
+#include <functional>
+#include <memory>
+
+#include "chatdata.h"
+#include "models.h"
+
+class Core;
+class CoreClient;
+class FilePicker;
+class Calls;
+class QProcess;
+
+// The app's state: the session with the phone, the chats, and the open one.
+// Every chat once opened stays cached, so switching back to it shows its
+// messages at once while a fresh copy loads behind them.
+class Backend : public QObject {
+    Q_OBJECT
+    // starting, error, pairing (a new phone scans), waiting (the known phone
+    // scans), verifying (codes shown), connected, disconnected.
+    Q_PROPERTY(QString state READ state NOTIFY stateChanged)
+    Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
+    Q_PROPERTY(QString invitation READ invitation NOTIFY stateChanged)
+    Q_PROPERTY(QString sessionCode READ sessionCode NOTIFY stateChanged)
+    Q_PROPERTY(QString hostName READ hostName NOTIFY stateChanged)
+    Q_PROPERTY(QObject *chats READ chats CONSTANT)
+    Q_PROPERTY(QObject *messages READ messages CONSTANT)
+    Q_PROPERTY(QObject *switcher READ switcher CONSTANT)
+    // The chats the left pane shows, after the filter.
+    Q_PROPERTY(QObject *visibleChats READ visibleChats CONSTANT)
+    // all, direct (contacts and notes), group, unread
+    Q_PROPERTY(QString filter READ filter WRITE setFilter NOTIFY filterChanged)
+    // The user's lists (SimpleX chat tags): [{id, text, emoji}], and those of the open chat.
+    Q_PROPERTY(QVariantList tags READ tags NOTIFY tagsChanged)
+    // The call going on, or ringing (Calls).
+    Q_PROPERTY(QObject *call READ call CONSTANT)
+    Q_PROPERTY(QVariantList members READ members NOTIFY membersChanged)
+    Q_PROPERTY(QVariantList searchResults READ searchResults NOTIFY searchChanged)
+    Q_PROPERTY(bool currentFavorite READ currentFavorite NOTIFY currentSettingsChanged)
+    Q_PROPERTY(bool currentMuted READ currentMuted NOTIFY currentSettingsChanged)
+    Q_PROPERTY(QVariantList currentTags READ currentTags NOTIFY tagsChanged)
+    Q_PROPERTY(bool loadingOlder READ loadingOlder NOTIFY loadingChanged)
+    // The message being answered, shown above the field; 0 when none.
+    Q_PROPERTY(qint64 replyId READ replyId NOTIFY replyChanged)
+    Q_PROPERTY(QString replyText READ replyText NOTIFY replyChanged)
+    Q_PROPERTY(QString replyAuthor READ replyAuthor NOTIFY replyChanged)
+    // The message being edited; 0 when none.
+    Q_PROPERTY(qint64 editId READ editId NOTIFY replyChanged)
+    // The chats Ctrl+1 … Ctrl+0 open, shown with I … X: the first ten in the
+    // pane, notes aside.
+    Q_PROPERTY(QStringList numbered READ numbered NOTIFY numberedChanged)
+    // MessagesX agents: contacts that ever sent a "⚙️ MX-E" message.
+    Q_PROPERTY(QStringList agents READ agents NOTIFY agentsChanged)
+    Q_PROPERTY(QStringList busyAgents READ busyAgents NOTIFY agentsChanged)
+    // Agents that follow the call (or the meeting in the room) right now.
+    Q_PROPERTY(QStringList followingAgents READ followingAgents NOTIFY agentsChanged)
+    Q_PROPERTY(bool agentCallPending READ agentCallPending NOTIFY agentsChanged)
+    // Where the window keeps its own choices (the folded list).
+    Q_PROPERTY(QUrl settingsFile READ settingsFile CONSTANT)
+    Q_PROPERTY(QString currentRef READ currentRef NOTIFY currentChanged)
+    Q_PROPERTY(QString currentName READ currentName NOTIFY currentChanged)
+    Q_PROPERTY(QString currentType READ currentType NOTIFY currentChanged)
+    // The open chat's row in the left pane (after the filter).
+    Q_PROPERTY(int currentIndex READ currentIndex NOTIFY currentChanged)
+    Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
+    Q_PROPERTY(bool windowActive READ windowActive WRITE setWindowActive NOTIFY windowActiveChanged)
+
+public:
+    // dataDir holds this app's own SimpleX database: its pairing with the
+    // phone, never the SimpleX desktop app's data.
+    Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent = nullptr);
+    ~Backend() override;
+
+    QString state() const { return m_state; }
+    QString errorText() const { return m_error; }
+    QString invitation() const { return m_invitation; }
+    QString sessionCode() const { return m_sessionCode; }
+    QString hostName() const { return m_hostName; }
+    QObject *chats() { return &m_chats; }
+    QObject *messages() { return &m_messages; }
+    QObject *switcher() { return &m_switcher; }
+    QObject *visibleChats() { return &m_visible; }
+    QString filter() const { return m_visible.filter(); }
+    void setFilter(const QString &filter);
+    bool loadingOlder() const { return m_loadingOlder; }
+    qint64 replyId() const { return m_replyId; }
+    QString replyText() const { return m_replyText; }
+    QString replyAuthor() const { return m_replyAuthor; }
+    qint64 editId() const { return m_editId; }
+    QStringList numbered() const { return m_numbered; }
+    QStringList agents() const { return QStringList(m_agents.begin(), m_agents.end()); }
+    QStringList busyAgents() const { return QStringList(m_busy.begin(), m_busy.end()); }
+    QStringList followingAgents() const { return QStringList(m_following.begin(), m_following.end()); }
+    bool agentCallPending() const { return m_agentPending; }
+    QUrl settingsFile() const { return QUrl::fromLocalFile(m_dataDir + "/window.ini"); }
+    // The portal picker in the app, a fake in tests; the Backend doesn't own it.
+    void setFilePicker(FilePicker *picker);
+    QVariantList tags() const { return m_tags; }
+    QObject *call() const;
+    QVariantList searchResults() const { return m_searchResults; }
+    QVariantList members() const { return m_members; }
+    bool currentFavorite() const;
+    bool currentMuted() const;
+    Calls *calls() const { return m_calls.get(); }
+    // Calls the open chat's contact: "audio" or "video".
+    Q_INVOKABLE void startCall(const QString &media);
+    // The open chat's settings: first in the list, and its notifications.
+    Q_INVOKABLE void toggleFavorite();
+    // Marks the open chat unread, here and on the phone, to come back to it.
+    Q_INVOKABLE void markUnread();
+    // The open group's members, asked of the phone: [{name, fullName, role, contactRef}].
+    Q_INVOKABLE void loadMembers();
+    // Sends a copy of a message of the open chat to another chat, marked as forwarded.
+    Q_INVOKABLE void forward(qint64 itemId, const QString &toRef);
+    Q_INVOKABLE void toggleMute();
+    // Searching the open chat, on the phone: results as [{itemId, text, sent, sender, time}].
+    Q_INVOKABLE void search(const QString &query);
+    // Brings a message into the loaded history, older pages first if needed, then
+    // asks the view to show it (jumpReady).
+    Q_INVOKABLE void jumpTo(qint64 itemId);
+    QVariantList currentTags() const;
+    // Puts the open chat in a list, or takes it out.
+    Q_INVOKABLE void setChatTag(qint64 tagId, bool on);
+    // A new list, with the open chat in it.
+    Q_INVOKABLE void createTag(const QString &text);
+    // The script that sends the room's microphone to the agents
+    // (~/.local/bin/ecoute-reunion); tests point it elsewhere.
+    // The capture script and the mark it leaves while the room's microphone runs.
+    void setEcouteCommand(const QString &path, const QString &irlMark = {}) { m_ecoute = path; m_irlMark = irlMark; }
+    // Desktop notifications for messages that arrive out of sight.
+    void setNotifications(bool on) { m_notify = on; }
+    // How a received file opens (the desktop's default app); the tests watch instead.
+    void setOpener(std::function<void(const QUrl &)> open) { m_open = std::move(open); }
+    QString currentRef() const { return m_currentRef; }
+    QString currentName() const;
+    QString currentType() const;
+    int currentIndex() const { return m_visible.rowOf(m_currentRef); }
+    bool loading() const { return m_loading; }
+    bool windowActive() const { return m_windowActive; }
+    void setWindowActive(bool active);
+
+    ChatListModel &chatList() { return m_chats; }
+    MessageModel &messageList() { return m_messages; }
+
+    // Opens the database and offers the phone a session.
+    Q_INVOKABLE void start();
+    Q_INVOKABLE void selectRef(const QString &ref);
+    Q_INVOKABLE void selectIndex(int index);
+    // step +1 is the chat below, -1 the one above; it wraps around.
+    Q_INVOKABLE void nextChat(int step);
+    // The next chat with unread messages after the open one; false if none.
+    Q_INVOKABLE bool nextUnread();
+    // Sends text to the open chat; false if there is nothing to send to.
+    Q_INVOKABLE bool send(const QString &text);
+    // The next filter: all, contacts, groups, unread.
+    Q_INVOKABLE void cycleFilter();
+    // Loads the page of messages before the oldest one shown.
+    Q_INVOKABLE void loadOlder();
+    Q_INVOKABLE void replyTo(qint64 itemId);
+    Q_INVOKABLE void startEdit(qint64 itemId);
+    Q_INVOKABLE void cancelCompose();
+    // Adds the emoji to the message, or takes it away if it is already ours.
+    Q_INVOKABLE void react(qint64 itemId, const QString &emoji);
+    // Deletes for everyone when it is ours and still can be, else only here.
+    Q_INVOKABLE void deleteMessage(qint64 itemId);
+    Q_INVOKABLE void copyText(const QString &text);
+    // The text of a message in the open chat, for copying or editing.
+    Q_INVOKABLE QString messageText(qint64 itemId) const;
+    // A message of the open chat by row: itemId, sent, kind, fileName.
+    Q_INVOKABLE QVariantMap messageAt(int row) const;
+    // The row of the first message that was unread when the chat was opened, or -1.
+    Q_INVOKABLE int firstUnreadRow() const;
+    // Moves a favourite up (negative) or down (positive) among the favourites:
+    // the numbers I, II… follow. Kept on this computer.
+    Q_INVOKABLE void moveFavorite(const QString &ref, int delta);
+    // Ctrl+1 … Ctrl+0: n from 1 to 10.
+    Q_INVOKABLE void openNumbered(int n);
+    // The "join my call" button: the open agent starts or stops following the
+    // call, or the meeting in the room through this computer's microphone.
+    Q_INVOKABLE void toggleAgentCall();
+    Q_INVOKABLE void chooseFiles();
+    // Sends local files (paths or file:// URLs) to the open chat.
+    Q_INVOKABLE void sendFiles(const QStringList &paths);
+    // Sends what the clipboard holds if it is an image or files; false when it
+    // is text, which the field pastes itself.
+    Q_INVOKABLE bool pasteSpecial();
+    // Opens a message's file, receiving it from the phone first if needed.
+    Q_INVOKABLE void openFile(qint64 itemId);
+    // Offers the phone a new session (a fresh QR code) after a disconnect.
+    Q_INVOKABLE void reconnect();
+    // Ends the session with the phone; called when the app quits.
+    void stop();
+
+signals:
+    void stateChanged();
+    void currentChanged();
+    void loadingChanged();
+    void windowActiveChanged();
+    // A message didn't go out; the window puts the text back.
+    void sendFailed(const QString &text, const QString &error);
+    void filterChanged();
+    void replyChanged();
+    // Older messages went in at the top: the view keeps its place.
+    void olderLoaded(int count);
+    // Something the user asked for didn't work; the window shows it.
+    void notice(const QString &text);
+    void numberedChanged();
+    // A notification was clicked: the window comes forward on its chat.
+    void raiseRequested();
+    void agentsChanged();
+    void tagsChanged();
+    void searchChanged();
+    void membersChanged();
+    void currentSettingsChanged();
+    void jumpReady(int row);
+
+private slots:
+    void onNotificationAction(uint id, const QString &action);
+
+private:
+    void setState(const QString &state, const QString &error = {});
+    void startHost(const QJsonObject &hostList);
+    void onEvent(const QJsonObject &event);
+    void onConnected(int rhId, const QString &name);
+    void loadChats();
+    void fetchChat(const QString &ref);
+    void markRead(const QString &ref);
+    void addItems(const QJsonArray &items, bool fromEvent);
+    void updateItem(const QJsonObject &chatInfo, const QJsonObject &chatItem);
+    void removeItem(const QJsonObject &chatInfo, const QJsonObject &chatItem);
+    void remote(const QString &command, std::function<void(const QJsonObject &)> reply = {});
+    void setLoading(bool loading);
+    const Message *findMessage(qint64 itemId) const;
+    void applyItem(const QString &ref, const Message &m);
+    void refreshNumbered();
+    void handleMx(const QString &ref, const QJsonObject &chatItem, bool fresh);
+    void stopIrl();
+    void notifyMessage(const QString &ref, const QJsonObject &chatInfo, const Message &m);
+    void sendMx(const QString &ref, const QJsonObject &payload);
+    void runEcoute(const QStringList &args, std::function<void(bool)> done = {});
+    void saveAgents();
+    void sendStoredFile(const QString &ref, const QString &localPath, const QJsonObject &fileSource);
+    QString localFilePath(const Message &m) const;
+    void fetchRemoteFile(const Message &m, bool open);
+
+    std::shared_ptr<Core> m_core;
+    CoreClient *m_client = nullptr;
+    QString m_dataDir;
+    std::unique_ptr<QLockFile> m_lock;
+    QString m_state = "starting";
+    QString m_error;
+    QString m_invitation;
+    QString m_sessionCode;
+    QString m_hostName;
+    int m_knownHost = -1;
+    int m_rhId = -1;
+    qint64 m_userId = -1;
+    bool m_hostStarted = false;
+    bool m_stopped = false;
+    ChatListModel m_chats;
+    MessageModel m_messages;
+    SwitcherModel m_switcher;
+    ChatFilterModel m_visible;
+    bool m_loadingOlder = false;
+    QSet<QString> m_exhausted;
+    qint64 m_replyId = 0;
+    QString m_replyText;
+    QString m_replyAuthor;
+    qint64 m_editId = 0;
+    QStringList m_numbered;
+    QVariantList m_tags;
+    std::unique_ptr<Calls> m_calls;
+    QVariantList m_searchResults;
+    QVariantList m_members;
+    QHash<QString, int> m_unreadOnOpen;  // unread count of a chat when it was opened
+    QString m_searchQuery;
+    qint64 m_jumpTo = 0;
+    int m_jumpPages = 0;
+    void setChatSettings(const QJsonObject &settings);
+    void readTags(const QJsonArray &userTags);
+    QSet<QString> m_agents;
+    QSet<QString> m_busy;
+    QSet<QString> m_following;
+    bool m_agentPending = false;
+    QSet<QString> m_waiting;      // agents asked by a click, for the answer's notice
+    QSet<QString> m_irlWaiting;   // asked with the room's microphone started for them
+    QSet<QString> m_irlFollowing; // following the meeting in the room
+    QString m_agentRef;
+    QTimer m_agentAnswer;
+    QString m_ecoute;
+    QString m_irlMark;
+    bool m_notify = false;
+    std::function<void(const QUrl &)> m_open = [](const QUrl &url) { QDesktopServices::openUrl(url); };
+    QHash<uint, QString> m_notified; // notification id → chat
+    FilePicker *m_picker = nullptr;
+    QString m_storePath;
+    QSet<qint64> m_openWhenReceived;
+    QHash<QString, QList<Message>> m_cache;
+    QStringList m_cacheOrder;  // least recently kept first
+    // Keeps a chat's lines for when it is opened again; past 30 chats, the one kept longest ago goes.
+    void remember(const QString &ref, const QList<Message> &items);
+    QString m_currentRef;
+    bool m_loading = false;
+    bool m_windowActive = true;
+    QTimer m_reconnect;
+};

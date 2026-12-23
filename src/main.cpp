@@ -1,0 +1,117 @@
+// mxchat — Messages X: a keyboard-first SimpleX client for Omarchy that drives
+// the phone's chats through the SimpleX core, as the desktop app's remote host.
+
+#include <QGuiApplication>
+#include <QDir>
+#include <QIcon>
+#include <QKeySequence>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUrl>
+
+#include "backend.h"
+#include "core.h"
+#include "calls.h"
+#include "fonts.h"
+#include "portalfilepicker.h"
+#include "qrcode.h"
+#include "theme.h"
+#include "translator.h"
+
+int main(int argc, char *argv[]) {
+    QGuiApplication app(argc, argv);
+    app.setApplicationName("mxchat");
+    app.setApplicationVersion("0.1.0");
+
+    // Matches the window to mxchat.desktop, so the compositor (Wayland app_id)
+    // and the launcher pick up the installed icon. The compiled-in copy covers
+    // a run from build/, and needs qt6-svg's icon engine.
+    app.setDesktopFileName("mxchat");
+    app.setWindowIcon(QIcon::fromTheme("mxchat", QIcon(":/mxchat.svg")));
+
+    QQuickStyle::setStyle("Material");
+
+    // Installed before anything is translated, and every qsTr() binding is
+    // re-evaluated when the Omarchy language changes.
+    Translator translator;
+    app.installTranslator(&translator);
+
+    Theme theme;
+    Fonts fonts;
+
+    // `omarchy agent look app` and MXCHAT_FAKE=1 get made-up chats, so a look
+    // never takes over the phone's one desktop session or shows real messages.
+    const bool fake = qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT") || qEnvironmentVariableIsSet("MXCHAT_FAKE");
+    std::shared_ptr<Core> core;
+    QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (fake) {
+        core = std::make_shared<FakeCore>();
+        dataDir = QDir::tempPath() + "/mxchat-fake-" + QString::number(QCoreApplication::applicationPid());
+    } else {
+        core = std::make_shared<SimplexCore>(SimplexCore::defaultLibraryPath());
+    }
+    Backend backend(core, dataDir);
+    PortalFilePicker picker;
+    if (fake) {
+        // Made-up chats never reach the room's microphone, the notifications or a browser.
+        backend.setEcouteCommand({});
+        backend.calls()->setPageSource({});
+    } else {
+        backend.setFilePicker(&picker);
+        backend.setNotifications(true);
+        backend.calls()->setBrowser(Calls::defaultBrowser());
+        backend.calls()->setRinger(QStandardPaths::findExecutable("pw-play"), "/usr/share/sounds/freedesktop/stereo");
+    }
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &backend, &Backend::stop);
+
+    qmlRegisterType<QrCode>("Mxchat", 1, 0, "QrCode");
+
+    QQmlApplicationEngine engine;
+    QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+    engine.rootContext()->setContextProperty("translator", &translator);
+    engine.rootContext()->setContextProperty("theme", &theme);
+    engine.rootContext()->setContextProperty("fonts", &fonts);
+    engine.rootContext()->setContextProperty("backend", &backend);
+    engine.load(QUrl("qrc:/Main.qml"));
+    if (engine.rootObjects().isEmpty())
+        return 1;
+    backend.start();
+
+    // `omarchy agent look app` runs the app offscreen with these set, to see
+    // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
+    // press the keys in OMARCHY_LOOK_KEYS through the window's Shortcuts,
+    // save it once it has settled, and quit.
+    if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
+        const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
+        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)
+            window->resize(size[0].toInt(), size[1].toInt());
+        const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
+        for (int i = 0; i < keys.size(); ++i) {
+            QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {
+                // Shortcuts give one "sequence" or a list of "sequences".
+                for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
+                    if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") != 0 || !shortcut->property("enabled").toBool())
+                        continue;
+                    QStringList sequences = shortcut->property("sequences").toStringList();
+                    sequences << shortcut->property("sequence").toString();
+                    if (std::any_of(sequences.cbegin(), sequences.cend(), [&](const QString &s) { return !s.isEmpty() && QKeySequence(s) == key; })) {
+                        QMetaObject::invokeMethod(shortcut, "activated");
+                        break;
+                    }
+                }
+            });
+        }
+        const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS") ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS") : 1500;
+        QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
+            if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
+                window->grabWindow().save(shot);
+            QCoreApplication::quit();
+        });
+    }
+
+    return app.exec();
+}
