@@ -17,6 +17,10 @@ CoreClient::CoreClient(std::shared_ptr<Core> core, QObject *parent) : QObject(pa
 
 CoreClient::~CoreClient() {
     m_stop->store(true);
+    {
+        QMutexLocker lock(&m_queue->mutex);
+        m_queue->later.clear();
+    }
     if (m_listener) {
         // The listener wakes at least every half second to see the flag.
         m_listener->wait(2000);
@@ -27,9 +31,29 @@ CoreClient::~CoreClient() {
     m_commands.wait(3000);
 }
 
+// Each post runs one piece of work: the first that matters now, else one that can wait.
+void CoreClient::post(std::function<void()> work, Priority priority) {
+    {
+        QMutexLocker lock(&m_queue->mutex);
+        (priority == Later ? m_queue->later : m_queue->now).enqueue(std::move(work));
+    }
+    QMetaObject::invokeMethod(m_commandWorker, [queue = m_queue] {
+        std::function<void()> next;
+        {
+            QMutexLocker lock(&queue->mutex);
+            if (!queue->now.isEmpty())
+                next = queue->now.dequeue();
+            else if (!queue->later.isEmpty())
+                next = queue->later.dequeue();
+        }
+        if (next)
+            next();
+    }, Qt::QueuedConnection);
+}
+
 void CoreClient::open(const QString &dbPrefix, const QString &key, std::function<void(const QString &)> done) {
     QPointer<CoreClient> self(this);
-    QMetaObject::invokeMethod(m_commandWorker, [self, core = m_core, dbPrefix, key, done, stop = m_stop] {
+    post([self, core = m_core, dbPrefix, key, done, stop = m_stop] {
         const QString error = core->open(dbPrefix, key);
         QMetaObject::invokeMethod(
             qApp, [self, error, done, core, stop] {
@@ -57,9 +81,9 @@ void CoreClient::open(const QString &dbPrefix, const QString &key, std::function
     });
 }
 
-void CoreClient::send(const QString &command, int rhId, Reply reply) {
+void CoreClient::send(const QString &command, int rhId, Reply reply, Priority priority) {
     QPointer<CoreClient> self(this);
-    QMetaObject::invokeMethod(m_commandWorker, [self, core = m_core, command, rhId, reply] {
+    post([self, core = m_core, command, rhId, reply] {
         const QJsonObject res = rhId < 0 ? core->local(command) : core->remote(rhId, command);
         if (!reply)
             return;
@@ -69,13 +93,13 @@ void CoreClient::send(const QString &command, int rhId, Reply reply) {
                     reply(res);
             },
             Qt::QueuedConnection);
-    });
+    }, priority);
 }
 
 QJsonObject CoreClient::sendAndWait(const QString &command, int rhId, int timeoutMs) {
     auto result = std::make_shared<QJsonObject>();
     auto done = std::make_shared<QSemaphore>();
-    QMetaObject::invokeMethod(m_commandWorker, [core = m_core, command, rhId, result, done] {
+    post([core = m_core, command, rhId, result, done] {
         *result = rhId < 0 ? core->local(command) : core->remote(rhId, command);
         done->release();
     });

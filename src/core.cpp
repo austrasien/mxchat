@@ -229,6 +229,17 @@ QStringList FakeCore::commands() const {
     return m_commands;
 }
 
+void FakeCore::hold(bool held) {
+    QMutexLocker lock(&m_mutex);
+    m_held = held;
+    m_released.wakeAll();
+}
+
+void FakeCore::refuse(const QString &prefix) {
+    QMutexLocker lock(&m_mutex);
+    m_refused = prefix;
+}
+
 void FakeCore::push(const QJsonObject &event) {
     QMutexLocker lock(&m_mutex);
     m_events.enqueue(event);
@@ -298,6 +309,10 @@ QJsonObject FakeCore::remote(int rhId, const QString &command) {
     {
         QMutexLocker lock(&m_mutex);
         m_commands << command;
+        while (m_held)
+            m_released.wait(&m_mutex);
+        if (!m_refused.isEmpty() && command.startsWith(m_refused))
+            return QJsonObject{{"remoteHostId", rhId}, {"error", QJsonObject{{"type", "refused"}}}};
     }
     QJsonObject reply;
     static const QRegularExpression getChat("^/_get chat ([@#*]\\d+)");

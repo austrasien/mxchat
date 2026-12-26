@@ -69,6 +69,11 @@ public:
     void prepend(const QList<Message> &items);
     // Adds a message at the end, or replaces the one with the same id.
     void upsert(const Message &message);
+    // Becomes items, touching only the lines that differ, so the view stays where
+    // it is. False when nothing came or went.
+    bool merge(const QList<Message> &items);
+    // The message on its way under id is now this one; it takes its place.
+    void settle(qint64 id, const Message &message);
     void remove(qint64 itemId);
     const QList<Message> &items() const { return m_items; }
 

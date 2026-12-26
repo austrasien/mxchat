@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QMutex>
 #include <QObject>
+#include <QQueue>
 #include <QThread>
 
 #include <atomic>
@@ -11,7 +13,7 @@
 class Core;
 
 // Runs every call to the Core off the GUI thread: one thread works through the
-// commands in order, another waits for events. Both hand their results back to
+// commands in order (those that can wait after all the others), another waits for events. Both hand their results back to
 // the GUI thread as queued signals, already parsed.
 class CoreClient : public QObject {
     Q_OBJECT
@@ -25,8 +27,10 @@ public:
     // Opens the database, then starts listening for events. done gets an
     // empty string or the error.
     void open(const QString &dbPrefix, const QString &key, std::function<void(const QString &)> done);
+    // Later: work nobody waits for, run only when nothing else is queued.
+    enum Priority { Now, Later };
     // A command for this computer's core; rhId < 0, or one run on the phone.
-    void send(const QString &command, int rhId, Reply reply = {});
+    void send(const QString &command, int rhId, Reply reply = {}, Priority priority = Now);
     // Runs command now and waits for it (quitting: stop the remote host cleanly).
     QJsonObject sendAndWait(const QString &command, int rhId, int timeoutMs);
 
@@ -34,7 +38,15 @@ signals:
     void event(const QJsonObject &event);
 
 private:
+    struct Queue {
+        QMutex mutex;
+        QQueue<std::function<void()>> now;
+        QQueue<std::function<void()>> later;
+    };
+    void post(std::function<void()> work, Priority priority = Now);
+
     std::shared_ptr<Core> m_core;
+    std::shared_ptr<Queue> m_queue = std::make_shared<Queue>();
     QThread m_commands;
     QObject *m_commandWorker = nullptr;
     QThread *m_listener = nullptr;

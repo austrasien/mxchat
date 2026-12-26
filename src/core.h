@@ -72,6 +72,9 @@ public:
     void push(const QJsonObject &event);
     // Every command the app sent, in order.
     QStringList commands() const;
+    // The phone stops answering until let go, and refuses the commands that start so.
+    void hold(bool held);
+    void refuse(const QString &prefix);
 
     // Builds a received text message event in a direct chat.
     static QJsonObject incomingFile(int contactId, const QString &name, qint64 itemId, qint64 fileId,
@@ -89,4 +92,7 @@ private:
     QQueue<QJsonObject> m_events;
     QStringList m_commands;
     qint64 m_nextItem = 1000;
+    QWaitCondition m_released;
+    bool m_held = false;
+    QString m_refused;
 };

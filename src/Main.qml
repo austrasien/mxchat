@@ -111,16 +111,35 @@ ApplicationWindow {
     }
     function reply() {
         const id = selectedId()
-        if (id) { backend.replyTo(id); composer.focusInput() }
+        if (!id)
+            return
+        const editing = backend.editId !== 0
+        backend.replyTo(id)
+        if (editing && backend.editId === 0)
+            endEdit()
+        composer.focusInput()
     }
     function edit() {
         const id = selectedId()
         const item = selectedItem()
         if (!id || !item || !item.sent || item.kind !== "text")
             return
+        // What was being typed waits for the edit to end.
+        const typed = input.text
+        const editing = backend.editId !== 0
         backend.startEdit(id)
+        if (backend.editId !== id)
+            return
+        if (!editing)
+            win.drafts[backend.currentRef] = typed
         input.text = backend.messageText(id)
         composer.focusInput()
+        input.cursorPosition = input.length
+    }
+    // The field goes back to what was typed before the edit.
+    function endEdit() {
+        win.draftIsEdit = false
+        input.text = win.drafts[backend.currentRef] || ""
         input.cursorPosition = input.length
     }
     function copySelected() {
@@ -477,7 +496,14 @@ ApplicationWindow {
                                 property bool stick: true
                                 // The first line that was unread when the chat was opened, marked as such.
                                 property var unreadFrom: -1
-                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                // Whether the user moved in the chat since it was opened.
+                                property bool moved: false
+                                onMovementStarted: moved = true
+                                onCurrentIndexChanged: if (currentIndex >= 0) moved = true
+                                ScrollBar.vertical: ScrollBar {
+                                    policy: ScrollBar.AsNeeded
+                                    onPressedChanged: if (pressed) messages.moved = true
+                                }
                                 delegate: MessageLine {
                                     chatName: backend.currentName
                                     unreadMark: itemId === messages.unreadFrom
@@ -494,10 +520,12 @@ ApplicationWindow {
                                 onContentYChanged: if (count > 0 && contentY - originY < 200 && !backend.loadingOlder && !stick) backend.loadOlder()
                                 Connections {
                                     target: backend.messages
-                                    function onModelReset() { messages.currentIndex = -1; Qt.callLater(messages.openAtUnread) }
+                                    function onModelReset() { messages.currentIndex = -1; messages.moved = false; Qt.callLater(messages.openAtUnread) }
                                 }
                                 Connections {
                                     target: backend
+                                    // The phone knew more than what showed first: open at the right line.
+                                    function onChatRefreshed() { if (!messages.moved) Qt.callLater(messages.openAtUnread) }
                                     function onJumpReady(row) {
                                         messages.stick = false
                                         messages.currentIndex = row
@@ -534,6 +562,7 @@ ApplicationWindow {
                                 // newest ones settle, so the view follows it.
                                 onContentHeightChanged: if (stick) positionViewAtEnd()
                                 function page(direction) {
+                                    moved = true
                                     contentY = Math.max(originY, Math.min(contentY + direction * height * 0.85, originY + contentHeight - height))
                                     stick = atYEnd
                                 }
@@ -619,7 +648,7 @@ ApplicationWindow {
                                     text: qsTr("Esc cancels")
                                     color: win.dim
                                     font.pixelSize: Math.max(9, win.font.pixelSize - 2)
-                                    TapHandler { onTapped: { backend.cancelCompose(); input.clear() } }
+                                    TapHandler { onTapped: win.cancelCompose() }
                                 }
                             }
 
@@ -677,8 +706,7 @@ ApplicationWindow {
                                                     win.enterMessages(); event.accepted = true; return
                                                 }
                                                 if (event.key === Qt.Key_Escape && (backend.replyId !== 0 || backend.editId !== 0)) {
-                                                    if (backend.editId !== 0) input.clear()
-                                                    backend.cancelCompose(); event.accepted = true; return
+                                                    win.cancelCompose(); event.accepted = true; return
                                                 }
                                                 // An image or files in the clipboard are sent; text pastes as usual.
                                                 if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V && backend.pasteSpecial()) {
@@ -759,20 +787,48 @@ ApplicationWindow {
             return
         }
         event.accepted = true
-        if (backend.send(input.text))
+        const editing = backend.editId !== 0
+        if (!backend.send(input.text))
+            return
+        if (editing) {
+            endEdit()
+        } else {
             input.clear()
+            messages.toEnd()
+        }
+    }
+
+    function cancelCompose() {
+        const editing = backend.editId !== 0
+        backend.cancelCompose()
+        if (editing)
+            endEdit()
     }
 
     Connections {
         target: backend
-        function onSendFailed(text, error) {
-            if (input.text === "")
-                input.text = text
+        // The text goes back to the chat it was for, before what was typed since.
+        function onSendFailed(ref, editId, text, error) {
             notice.show(qsTr("Not sent: %1").arg(error))
+            const open = ref === backend.currentRef
+            if (open && editId !== 0 && input.text === "" && backend.editId === 0) {
+                win.drafts[ref] = ""
+                backend.startEdit(editId)
+                input.text = text
+                input.cursorPosition = input.length
+            } else if (open && backend.editId === 0) {
+                const back = input.text === "" ? text : text + "\n"
+                input.insert(0, back)
+            } else {
+                win.drafts[ref] = win.drafts[ref] ? text + "\n" + win.drafts[ref] : text
+            }
         }
         function onNotice(text) { notice.show(text) }
         function onRaiseRequested() { win.raise(); win.requestActivate() }
         function onCurrentChanged() {
+            // Also said when the list only moves: the field is then left alone.
+            if (win.draftRef === backend.currentRef)
+                return
             // Each chat keeps what was being typed in it; an edit is not kept.
             if (win.draftRef !== "" && !win.draftIsEdit)
                 win.drafts[win.draftRef] = input.text

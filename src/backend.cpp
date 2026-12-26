@@ -53,6 +53,14 @@ constexpr int kNewHostPort = 45601;
 constexpr int kPrefetch = 12;
 constexpr int kPageSize = 100;
 
+// Nearly always the end; before the messages still on their way.
+void insertInOrder(QList<Message> &items, const Message &m) {
+    qsizetype at = items.size();
+    while (at > 0 && items.at(at - 1).itemId > m.itemId)
+        --at;
+    items.insert(at, m);
+}
+
 }  // namespace
 
 Backend::Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent)
@@ -363,9 +371,9 @@ void Backend::onConnected(int rhId, const QString &name) {
     loadChats();
 }
 
-void Backend::remote(const QString &command, std::function<void(const QJsonObject &)> reply) {
+void Backend::remote(const QString &command, std::function<void(const QJsonObject &)> reply, bool later) {
     if (m_client && m_rhId >= 0)
-        m_client->send(command, m_rhId, std::move(reply));
+        m_client->send(command, m_rhId, std::move(reply), later ? CoreClient::Later : CoreClient::Now);
 }
 
 void Backend::loadChats() {
@@ -392,44 +400,60 @@ void Backend::loadChats() {
             else if (!m_currentRef.isEmpty())
                 fetchChat(m_currentRef);
             // The most recent chats load now, so the first switch to each is
-            // already instant. The core answers them in order, one at a time.
+            // already instant. Whatever the user does meanwhile goes first.
             for (int i = 0; i < qMin(kPrefetch, m_chats.rowCount()); ++i)
                 if (m_chats.at(i).ref != m_currentRef && !m_cache.contains(m_chats.at(i).ref))
-                    fetchChat(m_chats.at(i).ref);
+                    fetchChat(m_chats.at(i).ref, true);
         });
     });
 }
 
-void Backend::fetchChat(const QString &ref) {
+void Backend::fetchChat(const QString &ref, bool later) {
     remote(QString("/_get chat %1 count=%2").arg(ref).arg(kPageSize), [this, ref](const QJsonObject &reply) {
         QList<Message> items;
+        QSet<qint64> fresh;
+        qint64 oldest = 0, newest = 0;
         for (const QJsonValue &v : chatdata::resultOf(reply).value("chat").toObject().value("chatItems").toArray()) {
             const QJsonObject item = v.toObject();
-            if (!chatdata::isHidden(item))
-                items << chatdata::messageFrom(item);
-            else
+            const Message m = chatdata::messageFrom(item);
+            oldest = oldest == 0 ? m.itemId : qMin(oldest, m.itemId);
+            newest = qMax(newest, m.itemId);
+            if (chatdata::isHidden(item)) {
                 handleMx(ref, item, false);
+                continue;
+            }
+            fresh.insert(m.itemId);
+            items << m;
         }
         if (!chatdata::errorOf(reply).isEmpty() && items.isEmpty()) {
             if (ref == m_currentRef)
                 setLoading(false);
             return;
         }
+        const QList<Message> before = ref == m_currentRef ? m_messages.items() : m_cache.value(ref);
+        // The older pages already read stay, as long as this one follows on from them.
+        QList<Message> older;
+        const auto joint = std::find_if(before.begin(), before.end(), [&fresh](const Message &m) { return fresh.contains(m.itemId); });
+        if (joint != before.end())
+            for (auto it = before.begin(); it != joint; ++it)
+                if (it->itemId < oldest)
+                    older << *it;
+        if (older.isEmpty())
+            m_exhausted.remove(ref);
+        items = older + items;
         // Messages that arrived as events while the page travelled are newer
         // than it: keep them after it rather than lose them.
-        qint64 newest = 0;
-        for (const Message &m : items)
-            newest = qMax(newest, m.itemId);
-        const QList<Message> before = ref == m_currentRef ? m_messages.items() : m_cache.value(ref);
         for (const Message &m : before)
             if (m.itemId > newest)
                 items << m;
         remember(ref, items);
         if (ref == m_currentRef) {
-            m_messages.reset(items);
+            const bool changed = m_messages.merge(items);
             setLoading(false);
+            if (changed)
+                emit chatRefreshed();
         }
-    });
+    }, later);
 }
 
 // Adds a message the open window was never told of, at its place; one older
@@ -443,10 +467,7 @@ void Backend::addMissing(const QString &ref, const Message &m) {
     };
     auto cached = m_cache.find(ref);
     if (cached != m_cache.end() && missing(*cached)) {
-        auto at = cached->end();
-        while (at != cached->begin() && (at - 1)->itemId > m.itemId)
-            --at;
-        cached->insert(at, m);
+        insertInOrder(*cached, m);
     }
     if (ref == m_currentRef && missing(m_messages.items()))
         m_messages.upsert(m);
@@ -634,18 +655,31 @@ void Backend::loadOlder() {
     if (m_currentRef.isEmpty() || m_loadingOlder || m_exhausted.contains(m_currentRef) || m_messages.rowCount() == 0)
         return;
     const QString ref = m_currentRef;
+    const qint64 oldest = m_messages.items().first().itemId;
+    if (isPending(oldest))
+        return;
     m_loadingOlder = true;
     emit loadingChanged();
-    const qint64 oldest = m_messages.items().first().itemId;
     remote(QString("/_get chat %1 before=%2 count=%3").arg(ref).arg(oldest).arg(kPageSize), [this, ref](const QJsonObject &reply) {
         if (ref != m_currentRef)
             return;
         m_loadingOlder = false;
+        if (!chatdata::errorOf(reply).isEmpty()) {
+            m_jumpTo = 0;
+            emit loadingChanged();
+            return;
+        }
+        // Leaving the chat and coming back may have asked for the same page twice.
+        QSet<qint64> known;
+        for (const Message &m : m_messages.items())
+            known.insert(m.itemId);
         QList<Message> items;
         for (const QJsonValue &v : chatdata::resultOf(reply).value("chat").toObject().value("chatItems").toArray()) {
             const QJsonObject item = v.toObject();
-            if (!chatdata::isHidden(item))
-                items << chatdata::messageFrom(item);
+            if (chatdata::isHidden(item))
+                continue;
+            if (const Message m = chatdata::messageFrom(item); !known.contains(m.itemId))
+                items << m;
         }
         const int raw = int(chatdata::resultOf(reply).value("chat").toObject().value("chatItems").toArray().size());
         if (raw < kPageSize)
@@ -653,7 +687,8 @@ void Backend::loadOlder() {
         m_messages.prepend(items);
         remember(ref, m_messages.items());
         emit loadingChanged();
-        emit olderLoaded(int(items.size()));
+        if (!items.isEmpty())
+            emit olderLoaded(int(items.size()));
         if (m_jumpTo)
             QTimer::singleShot(0, this, [this] { jumpTo(m_jumpTo); });
     });
@@ -680,7 +715,7 @@ QVariantMap Backend::messageAt(int row) const {
 
 void Backend::replyTo(qint64 itemId) {
     const Message *m = findMessage(itemId);
-    if (!m)
+    if (!m || isPending(itemId))
         return;
     m_editId = 0;
     m_replyId = itemId;
@@ -691,7 +726,7 @@ void Backend::replyTo(qint64 itemId) {
 
 void Backend::startEdit(qint64 itemId) {
     const Message *m = findMessage(itemId);
-    if (!m || !m->sent || m->kind != "text")
+    if (!m || isPending(itemId) || !m->sent || m->kind != "text")
         return;
     m_replyId = 0;
     m_editId = itemId;
@@ -709,7 +744,7 @@ void Backend::cancelCompose() {
 
 void Backend::react(qint64 itemId, const QString &emoji) {
     const Message *m = findMessage(itemId);
-    if (!m || emoji.isEmpty() || m_currentRef.startsWith('*'))
+    if (!m || isPending(itemId) || emoji.isEmpty() || m_currentRef.startsWith('*'))
         return;
     bool mine = false;
     for (const QVariant &r : m->reactions) {
@@ -736,7 +771,7 @@ void Backend::react(qint64 itemId, const QString &emoji) {
 
 void Backend::deleteMessage(qint64 itemId) {
     const Message *m = findMessage(itemId);
-    if (!m)
+    if (!m || isPending(itemId))
         return;
     const QString ref = m_currentRef;
     // Our own recent messages go for everyone; the rest only from here.
@@ -796,10 +831,10 @@ bool Backend::send(const QString &text) {
         const QString updated = QString::fromUtf8(QJsonDocument(QJsonObject{
             {"msgContent", QJsonObject{{"type", "text"}, {"text", body}}}, {"mentions", QJsonObject()}}).toJson(QJsonDocument::Compact));
         cancelCompose();
-        remote(QString("/_update item %1 %2 live=off json %3").arg(ref).arg(id).arg(updated), [this, ref, body](const QJsonObject &reply) {
+        remote(QString("/_update item %1 %2 live=off json %3").arg(ref).arg(id).arg(updated), [this, ref, id, body](const QJsonObject &reply) {
             const QString error = chatdata::errorOf(reply);
             if (!error.isEmpty()) {
-                emit sendFailed(body, error);
+                emit sendFailed(ref, id, body, error);
                 return;
             }
             const QJsonObject aci = chatdata::resultOf(reply).value("chatItem").toObject();
@@ -809,23 +844,54 @@ bool Backend::send(const QString &text) {
         return true;
     }
     QJsonObject composed{{"msgContent", QJsonObject{{"type", "text"}, {"text", body}}}};
-    if (m_replyId)
+    // The message shows at once, with "…" for a status until the phone has it.
+    const QString ref = m_currentRef;
+    Message draft;
+    draft.itemId = m_nextPending++;
+    draft.text = draft.caption = body;
+    draft.sent = true;
+    draft.kind = "text";
+    draft.time = QDateTime::currentDateTimeUtc();
+    draft.status = "pending";
+    if (m_replyId) {
         composed.insert("quotedItemId", m_replyId);
+        if (const Message *quoted = findMessage(m_replyId)) {
+            draft.quoteText = quoted->text;
+            draft.quoteSent = quoted->sent;
+            draft.quoteSender = quoted->sender;
+        }
+    }
     cancelCompose();
+    if (auto cached = m_cache.find(ref); cached != m_cache.end())
+        cached->append(draft);
+    m_messages.upsert(draft);
     const QString json = QString::fromUtf8(QJsonDocument(QJsonArray{composed}).toJson(QJsonDocument::Compact));
     // Private notes are created, not sent: they never leave the phone.
     const QString command = m_currentRef.startsWith('*')
                                 ? QString("/_create %1 json %2").arg(m_currentRef, json)
                                 : QString("/_send %1 live=off ttl=default sign=off json %2").arg(m_currentRef, json);
-    remote(command, [this, body](const QJsonObject &reply) {
+    remote(command, [this, ref, body, id = draft.itemId](const QJsonObject &reply) {
         const QString error = chatdata::errorOf(reply);
         if (!error.isEmpty()) {
-            emit sendFailed(body, error);
+            dropPending(ref, id);
+            emit sendFailed(ref, 0, body, error);
             return;
         }
-        addItems(chatdata::resultOf(reply).value("chatItems").toArray(), false);
+        const QJsonArray sent = chatdata::resultOf(reply).value("chatItems").toArray();
+        // In the open chat the line only changes its status; elsewhere the cache is enough.
+        if (ref == m_currentRef && !sent.isEmpty())
+            m_messages.settle(id, chatdata::messageFrom(sent.first().toObject().value("chatItem").toObject()));
+        dropPending(ref, id);
+        addItems(sent, false);
     });
     return true;
+}
+
+void Backend::dropPending(const QString &ref, qint64 id) {
+    if (auto cached = m_cache.find(ref); cached != m_cache.end())
+        cached->removeIf([id](const Message &m) { return m.itemId == id; });
+    if (ref == m_currentRef)
+        m_messages.remove(id);
 }
 
 void Backend::addItems(const QJsonArray &items, bool fromEvent) {
@@ -850,7 +916,7 @@ void Backend::addItems(const QJsonArray &items, bool fromEvent) {
                     replaced = true;
                 }
             if (!replaced)
-                cached->append(m);
+                insertInOrder(*cached, m);
         }
         const bool open = ref == m_currentRef;
         if (open)
@@ -1393,7 +1459,7 @@ void Backend::jumpTo(qint64 itemId) {
 
 void Backend::forward(qint64 itemId, const QString &toRef) {
     const QString from = m_currentRef;
-    if (!itemId || from.isEmpty() || toRef.isEmpty())
+    if (!itemId || isPending(itemId) || from.isEmpty() || toRef.isEmpty())
         return;
     const QString name = m_chats.nameOf(toRef);
     remote(QString("/_forward %1 %2 %3 ttl=default").arg(toRef, from).arg(itemId), [this, name](const QJsonObject &reply) {

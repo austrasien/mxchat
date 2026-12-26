@@ -48,7 +48,23 @@ struct Message {
     QString imagePreview;  // the small data: URI an image or video carries
     // none, offered (can be received), receiving, received, sending, sent, error
     QString fileState;
+
+    bool operator==(const Message &o) const {
+        return itemId == o.itemId && text == o.text && sent == o.sent && sender == o.sender && time == o.time
+               && status == o.status && edited == o.edited && deleted == o.deleted && kind == o.kind
+               && quoteText == o.quoteText && quoteSender == o.quoteSender && quoteSent == o.quoteSent
+               && reactions == o.reactions && fileName == o.fileName && fileSize == o.fileSize && fileId == o.fileId
+               && filePath == o.filePath && fileSource == o.fileSource && forwarded == o.forwarded
+               && mentionsMe == o.mentionsMe && caption == o.caption && imagePreview == o.imagePreview
+               && fileState == o.fileState;
+    }
+    bool operator!=(const Message &o) const { return !(*this == o); }
 };
+
+// A message on its way has no id from the phone yet: it takes one above all of
+// them, so it stays last, and still exact as a JavaScript number.
+constexpr qint64 kPendingBase = qint64(1) << 52;
+inline bool isPending(qint64 itemId) { return itemId >= kPendingBase; }
 
 namespace chatdata {
 

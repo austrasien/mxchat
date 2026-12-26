@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
             say("code " + backend.sessionCode());
     });
     QObject::connect(&backend, &Backend::notice, [](const QString &t) { say("notice " + t); });
-    QObject::connect(&backend, &Backend::sendFailed, [](const QString &t, const QString &e) { say("sendFailed " + t + " " + e); });
+    QObject::connect(&backend, &Backend::sendFailed, [](const QString &, qint64, const QString &t, const QString &e) { say("sendFailed " + t + " " + e); });
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &backend, &Backend::stop);
 
     // The FIFO is opened read-write so it never reads end-of-file between writers.

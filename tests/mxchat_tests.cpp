@@ -1,3 +1,5 @@
+#include <QSignalSpy>
+#include "coreclient.h"
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -493,6 +495,109 @@ private slots:
         QTRY_VERIFY(core->commands().contains("/_read chat @1"));
     }
 
+    void backendKeepsTheOlderPages() {
+        QTemporaryDir dir;
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path());
+        backend.start();
+        QTRY_COMPARE(backend.messageList().rowCount(), 5);
+        backend.loadOlder();
+        QTRY_COMPARE(backend.messageList().rowCount(), 7);
+        // Away and back: the fresh page joins the older ones, without a reset.
+        backend.selectRef("@3");
+        QTRY_COMPARE(backend.messageList().rowCount(), 2);
+        backend.selectRef("@1");
+        QCOMPARE(backend.messageList().rowCount(), 7);
+        QSignalSpy resets(&backend.messageList(), &QAbstractItemModel::modelReset);
+        const auto asked = [&] { return core->commands().filter(QRegularExpression("^/_get chat @1 count=")).size(); };
+        QTRY_VERIFY(asked() >= 2);
+        QTest::qWait(200);
+        QCOMPARE(backend.messageList().rowCount(), 7);
+        QCOMPARE(resets.count(), 0);
+    }
+
+    void modelMergesInPlace() {
+        const auto message = [](qint64 id, const QString &text) { Message m; m.itemId = id; m.text = text; return m; };
+        const auto ids = [](const MessageModel &model) { QList<qint64> out; for (const Message &m : model.items()) out << m.itemId; return out; };
+        MessageModel model;
+        model.reset({message(1, "a"), message(2, "b"), message(4, "d"), message(5, "e")});
+        QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+        // One gone, one changed, one in the middle, one at the end.
+        QVERIFY(model.merge({message(1, "a"), message(3, "c"), message(4, "D"), message(5, "e"), message(6, "f")}));
+        QCOMPARE(ids(model), (QList<qint64>{1, 3, 4, 5, 6}));
+        QCOMPARE(model.items().at(2).text, QString("D"));
+        QVERIFY(!model.merge(model.items()));
+        QCOMPARE(resets.count(), 0);
+        // Nothing in common: afresh.
+        QVERIFY(model.merge({message(50, "x")}));
+        QCOMPARE(resets.count(), 1);
+        // On its way, then known: in its place, or before what came meanwhile.
+        model.upsert(message(kPendingBase, "p"));
+        model.settle(kPendingBase, message(51, "p"));
+        QCOMPARE(ids(model), (QList<qint64>{50, 51}));
+        model.upsert(message(kPendingBase + 1, "q"));
+        model.upsert(message(53, "r"));
+        QCOMPARE(ids(model), (QList<qint64>{50, 51, 53, kPendingBase + 1}));
+        model.settle(kPendingBase + 1, message(52, "q"));
+        QCOMPARE(ids(model), (QList<qint64>{50, 51, 52, 53}));
+    }
+
+    void whatTheUserAsksGoesFirst() {
+        auto core = std::make_shared<FakeCore>();
+        CoreClient client(core);
+        core->hold(true);
+        client.send("/busy", 1);
+        QTRY_COMPARE(core->commands().size(), 1);
+        client.send("/later 1", 1, {}, CoreClient::Later);
+        client.send("/later 2", 1, {}, CoreClient::Later);
+        client.send("/now 1", 1);
+        client.send("/now 2", 1);
+        core->hold(false);
+        QTRY_COMPARE(core->commands(), (QStringList{"/busy", "/now 1", "/now 2", "/later 1", "/later 2"}));
+    }
+
+    void sentMessagesShowAtOnce() {
+        QTemporaryDir dir;
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path());
+        backend.start();
+        QTRY_COMPARE(backend.messageList().rowCount(), 5);
+        QTest::qWait(200);
+        core->hold(true);
+        QVERIFY(backend.send("un"));
+        QVERIFY(backend.send("deux"));
+        QCOMPARE(backend.messageList().rowCount(), 7);
+        const Message last = backend.messageList().items().last();
+        QCOMPARE(last.text, QString("deux"));
+        QCOMPARE(last.status, QString("pending"));
+        // Nothing can be asked of the phone about a message it does not have.
+        backend.replyTo(last.itemId);
+        QCOMPARE(backend.replyId(), 0);
+        // Still there after a look at another chat.
+        backend.selectRef("@3");
+        backend.selectRef("@1");
+        QCOMPARE(backend.messageList().rowCount(), 7);
+        core->hold(false);
+        QTRY_VERIFY(!isPending(backend.messageList().items().last().itemId));
+        QTest::qWait(200);
+        QCOMPARE(backend.messageList().rowCount(), 7);
+        QCOMPARE(backend.messageList().items().at(5).text, QString("un"));
+        QCOMPARE(backend.messageList().items().at(6).text, QString("deux"));
+
+        // Refused: the line goes, and the text comes back with its chat's name.
+        QSignalSpy failed(&backend, &Backend::sendFailed);
+        core->hold(true);
+        core->refuse("/_send ");
+        QVERIFY(backend.send("perdu"));
+        backend.selectRef("@3");
+        core->hold(false);
+        QTRY_COMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().at(0).toString(), QString("@1"));
+        QCOMPARE(failed.first().at(2).toString(), QString("perdu"));
+        backend.selectRef("@1");
+        QCOMPARE(backend.messageList().rowCount(), 7);
+    }
+
     void backendSwitchesFromTheCache() {
         QTemporaryDir dir;
         auto core = std::make_shared<FakeCore>();
@@ -523,6 +628,7 @@ private slots:
         QCOMPARE(backend.messageList().items().last().text, QString("Salut"));
         QVERIFY(backend.messageList().items().last().sent);
         QVERIFY(!backend.send("   "));
+        QTRY_VERIFY(!isPending(backend.messageList().items().last().itemId));
 
         // A message in another chat moves it to the top, unread.
         core->push(FakeCore::incomingText(3, "Bruno Keller", 9001, "Devis signé"));
@@ -1435,8 +1541,7 @@ private slots:
                 for (QQuickItem *child : at->childItems())
                     look(child);
             };
-            look(window->contentItem());
-            QVERIFY(text);
+            QTRY_VERIFY((look(window->contentItem()), text));
             const QPointF from = text->mapToScene(QPointF(2, text->height() / 2));
             const QPointF to = text->mapToScene(QPointF(text->width() - 2, text->height() / 2));
             QTest::mousePress(window, Qt::LeftButton, {}, from.toPoint());
@@ -1661,6 +1766,65 @@ private slots:
             // And back with the keyboard.
             QTest::keyClick(window, Qt::Key_Down, Qt::AltModifier | Qt::ShiftModifier);
             QTRY_COMPARE(backend.chatList().at(0).ref, QString("@1"));
+        }
+
+        // A message in another chat moves the list, never what is being typed.
+        {
+            QObject *field = window->findChild<QObject *>("input");
+            for (const QString &ref : {QString("@1"), QString("@3")}) {
+                backend.selectRef(ref);
+                QTRY_COMPARE(backend.currentRef(), ref);
+                QTest::qWait(100);
+                if (backend.currentFavorite()) {
+                    backend.toggleFavorite();
+                    QTRY_VERIFY(!backend.currentFavorite());
+                }
+            }
+            backend.selectRef("@1");
+            QTRY_COMPARE(backend.currentRef(), QString("@1"));
+            field->setProperty("text", "bonjour le monde");
+            field->setProperty("cursorPosition", 3);
+            core->push(FakeCore::incomingText(4, "Chloé Durand", 9801, "un"));
+            QTRY_COMPARE(backend.chatList().at(0).ref, QString("@4"));
+            QCOMPARE(field->property("cursorPosition").toInt(), 3);
+
+            // Edit one of ours: the draft waits, and comes back after.
+            auto *list = window->findChild<QQuickItem *>("messages");
+            QVERIFY(QMetaObject::invokeMethod(window, "enterMessages"));
+            int mine = -1;
+            for (int row = 0; row < backend.messageList().rowCount(); ++row)
+                if (backend.messageList().items().at(row).sent)
+                    mine = row;
+            QVERIFY(mine >= 0);
+            list->setProperty("currentIndex", mine);
+            QTest::keyClick(window, Qt::Key_E);
+            QTRY_VERIFY(backend.editId() != 0);
+            field->setProperty("text", "en cours de modification");
+            core->push(FakeCore::incomingText(3, "Bruno Keller", 9802, "deux"));
+            QTRY_COMPARE(backend.chatList().at(0).ref, QString("@3"));
+            QCOMPARE(field->property("text").toString(), QString("en cours de modification"));
+            QTest::keyClick(window, Qt::Key_Escape);
+            QCOMPARE(backend.editId(), 0);
+            QCOMPARE(field->property("text").toString(), QString("bonjour le monde"));
+
+            // What could not be sent goes back to its own chat, before what was typed since.
+            field->setProperty("text", "pour Alice");
+            core->hold(true);
+            core->refuse("/_send ");
+            QTest::keyClick(window, Qt::Key_Return);
+            QCOMPARE(field->property("text").toString(), QString());
+            backend.selectRef("@3");
+            field->setProperty("text", "pour Bruno");
+            QSignalSpy failed(&backend, &Backend::sendFailed);
+            core->hold(false);
+            QTRY_COMPARE(failed.count(), 1);
+            core->refuse({});
+            QCOMPARE(field->property("text").toString(), QString("pour Bruno"));
+            backend.selectRef("@1");
+            QCOMPARE(field->property("text").toString(), QString("pour Alice"));
+            field->setProperty("text", "");
+            backend.selectRef("@3");
+            field->setProperty("text", "");
         }
 
         // An answer to a long message, written on the phone: known only by its

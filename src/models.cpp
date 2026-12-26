@@ -267,6 +267,76 @@ void MessageModel::upsert(const Message &message) {
         emit dataChanged(index(row + 1), index(row + 1));
 }
 
+bool MessageModel::merge(const QList<Message> &items) {
+    QHash<qint64, int> place;
+    for (int i = 0; i < items.size(); ++i)
+        place.insert(items[i].itemId, i);
+    // The lines both have must come in the same order; else, or with none, start afresh.
+    int last = -1;
+    bool ordered = place.size() == items.size();
+    for (const Message &m : std::as_const(m_items)) {
+        const int at = place.value(m.itemId, -1);
+        if (at < 0)
+            continue;
+        ordered = ordered && at > last;
+        last = at;
+    }
+    if (last < 0 || !ordered) {
+        if (items == m_items)
+            return false;
+        reset(items);
+        return true;
+    }
+    bool moved = false;
+    for (int i = int(m_items.size()) - 1; i >= 0; --i) {
+        if (!place.contains(m_items[i].itemId)) {
+            beginRemoveRows({}, i, i);
+            m_items.removeAt(i);
+            endRemoveRows();
+            moved = true;
+        }
+    }
+    for (int i = 0; i < items.size(); ++i) {
+        if (i < m_items.size() && m_items[i].itemId == items[i].itemId) {
+            if (m_items[i] != items[i]) {
+                m_items[i] = items[i];
+                emit dataChanged(index(i), index(i));
+            }
+            continue;
+        }
+        beginInsertRows({}, i, i);
+        m_items.insert(i, items[i]);
+        endInsertRows();
+        moved = true;
+    }
+    if (moved) {
+        // Any line may now open or continue a block or a day.
+        emit dataChanged(index(0), index(int(m_items.size()) - 1), {NewDayRole, SameAuthorRole});
+        emit countChanged();
+    }
+    return moved;
+}
+
+void MessageModel::settle(qint64 id, const Message &message) {
+    int row = -1;
+    bool known = false;
+    for (int i = 0; i < m_items.size(); ++i) {
+        if (m_items[i].itemId == id)
+            row = i;
+        known = known || m_items[i].itemId == message.itemId;
+    }
+    const bool fits = row >= 0 && !known && (row == 0 || m_items[row - 1].itemId < message.itemId)
+                      && (row + 1 == m_items.size() || m_items[row + 1].itemId > message.itemId);
+    if (fits) {
+        m_items[row] = message;
+        emit dataChanged(index(row), index(row));
+        return;
+    }
+    if (row >= 0)
+        remove(id);
+    upsert(message);
+}
+
 void MessageModel::remove(qint64 itemId) {
     for (int i = 0; i < m_items.size(); ++i) {
         if (m_items[i].itemId == itemId) {

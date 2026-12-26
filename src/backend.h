@@ -208,8 +208,10 @@ signals:
     void currentChanged();
     void loadingChanged();
     void windowActiveChanged();
-    // A message didn't go out; the window puts the text back.
-    void sendFailed(const QString &text, const QString &error);
+    // A message for ref didn't go out (or the edit of editId); the window puts the text back.
+    void sendFailed(const QString &ref, qint64 editId, const QString &text, const QString &error);
+    // The phone's copy of the open chat brought or took lines since it was shown.
+    void chatRefreshed();
     void filterChanged();
     void replyChanged();
     // Older messages went in at the top: the view keeps its place.
@@ -235,14 +237,16 @@ private:
     void onEvent(const QJsonObject &event);
     void onConnected(int rhId, const QString &name);
     void loadChats();
-    void fetchChat(const QString &ref);
+    // later: a chat nobody is waiting for, after everything the user asks.
+    void fetchChat(const QString &ref, bool later = false);
+    void dropPending(const QString &ref, qint64 id);
     void addMissing(const QString &ref, const Message &m);
     void catchUp();
     void markRead(const QString &ref);
     void addItems(const QJsonArray &items, bool fromEvent);
     void updateItem(const QJsonObject &chatInfo, const QJsonObject &chatItem);
     void removeItem(const QJsonObject &chatInfo, const QJsonObject &chatItem);
-    void remote(const QString &command, std::function<void(const QJsonObject &)> reply = {});
+    void remote(const QString &command, std::function<void(const QJsonObject &)> reply = {}, bool later = false);
     void setLoading(bool loading);
     const Message *findMessage(qint64 itemId) const;
     void applyItem(const QString &ref, const Message &m);
@@ -281,6 +285,7 @@ private:
     QString m_replyText;
     QString m_replyAuthor;
     qint64 m_editId = 0;
+    qint64 m_nextPending = kPendingBase;
     QStringList m_numbered;
     QVariantList m_tags;
     std::unique_ptr<Calls> m_calls;
