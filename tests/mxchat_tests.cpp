@@ -1663,6 +1663,45 @@ private slots:
             QTRY_COMPARE(backend.chatList().at(0).ref, QString("@1"));
         }
 
+        // The time that shows under the mouse never moves the text.
+        {
+            int hovered = 0;
+            for (const QString &ref : {QString("@1"), QString("@3")}) {
+                backend.selectRef(ref);
+                QTRY_COMPARE(backend.currentRef(), ref);
+                QTest::qWait(200);
+                QList<QQuickItem *> times;
+                std::function<void(QQuickItem *)> look = [&](QQuickItem *at) {
+                    if (at->objectName() == "hoverTime")
+                        times << at;
+                    for (QQuickItem *child : at->childItems())
+                        look(child);
+                };
+                look(window->contentItem());
+                for (QQuickItem *time : std::as_const(times)) {
+                    QQuickItem *row = time->parentItem();
+                    QQuickItem *text = item(row, "messageText");
+                    const QPoint middle = row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint();
+                    if (!text || !text->isVisible() || time->isVisible()
+                        || middle.y() < 60 || middle.y() > window->height() - 120)
+                        continue;
+                    QTest::mouseMove(window, QPoint(5, 5));
+                    QTest::qWait(30);
+                    const QRectF before = text->mapRectToItem(row, text->boundingRect());
+                    const qreal height = row->height();
+                    QTest::mouseMove(window, middle);
+                    QTest::qWait(60);
+                    if (!time->isVisible())
+                        continue; // The first of a run already shows its time.
+                    ++hovered;
+                    QCOMPARE(text->mapRectToItem(row, text->boundingRect()), before);
+                    QCOMPARE(row->height(), height);
+                    QVERIFY(!time->mapRectToItem(row, time->boundingRect()).intersects(before));
+                }
+            }
+            QVERIFY(hovered > 0);
+        }
+
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, Qt::Key_F1);
         QTRY_VERIFY(help->property("opened").toBool());

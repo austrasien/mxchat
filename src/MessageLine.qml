@@ -138,13 +138,14 @@ Item {
                 anchors.top: parent.top
                 anchors.topMargin: 2
                 anchors.leftMargin: 6
-                anchors.rightMargin: 6
+                // The time shows on hover: its room is always kept, so the text never rewraps.
+                anchors.rightMargin: line.sent ? 6 : 6 + hoverTime.implicitWidth + spacing
                 spacing: 10
 
                 ColumnLayout {
                     Layout.fillWidth: true
                     // Ours leave room on the left, so the two sides read apart.
-                    Layout.leftMargin: line.sent ? Math.round(line.width * 0.15) : 0
+                    Layout.leftMargin: line.sent ? Math.max(Math.round(line.width * 0.15), hoverTime.implicitWidth + body.spacing) : 0
                     spacing: 3
 
                     // Who and when, once for a run of lines.
@@ -279,16 +280,26 @@ Item {
 
                 Label {
                     Layout.alignment: Qt.AlignBottom
-                    readonly property bool showTime: line.sameAuthor && (hover.hovered || line.selected)
-                    visible: line.sent || line.edited || line.forwarded || showTime
-                    text: (showTime ? win.timeOf(line.time) + " " : "")
-                          + (line.forwarded ? qsTr("forwarded") + " " : "") + (line.edited ? qsTr("edited") + " " : "")
+                    visible: line.sent || line.edited || line.forwarded
+                    text: (line.forwarded ? qsTr("forwarded") + " " : "") + (line.edited ? qsTr("edited") + " " : "")
                           + (!line.sent ? "" : line.status === "sndError" || line.status === "sndErrorAuth" ? "!"
                              : line.status === "sndRcvd" ? "✓✓" : line.status === "sndSent" ? "✓" : "…")
                     color: line.status === "sndError" || line.status === "sndErrorAuth" ? (theme.colors.red || theme.accent) : line.dim
                     font.pixelSize: line.small
                     topPadding: 2
                 }
+            }
+
+            // Outside the layout, in the room kept above: right of theirs, left of ours.
+            Label {
+                id: hoverTime
+                objectName: "hoverTime"
+                visible: line.sameAuthor && (hover.hovered || line.selected)
+                x: line.sent ? 6 : parent.width - width - 6
+                anchors.bottom: body.bottom
+                text: win.timeOf(line.time)
+                color: line.dim
+                font.pixelSize: line.small
             }
 
             HoverHandler { id: hover }
