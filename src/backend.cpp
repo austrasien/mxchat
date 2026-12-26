@@ -520,6 +520,8 @@ void Backend::selectRef(const QString &ref) {
             setLoading(true);
         }
         emit currentChanged();
+        if (const qint64 quoted = m_repliesBack.take(ref))
+            replyTo(quoted);
         fetchChat(ref);
     }
     if (m_windowActive && m_chats.at(m_chats.indexOf(ref)).unread > 0)
@@ -853,6 +855,7 @@ bool Backend::send(const QString &text) {
     draft.kind = "text";
     draft.time = QDateTime::currentDateTimeUtc();
     draft.status = "pending";
+    const qint64 quotedId = m_replyId;
     if (m_replyId) {
         composed.insert("quotedItemId", m_replyId);
         if (const Message *quoted = findMessage(m_replyId)) {
@@ -870,10 +873,11 @@ bool Backend::send(const QString &text) {
     const QString command = m_currentRef.startsWith('*')
                                 ? QString("/_create %1 json %2").arg(m_currentRef, json)
                                 : QString("/_send %1 live=off ttl=default sign=off json %2").arg(m_currentRef, json);
-    remote(command, [this, ref, body, id = draft.itemId](const QJsonObject &reply) {
+    remote(command, [this, ref, body, quotedId, id = draft.itemId](const QJsonObject &reply) {
         const QString error = chatdata::errorOf(reply);
         if (!error.isEmpty()) {
             dropPending(ref, id);
+            giveReplyBack(ref, quotedId);
             emit sendFailed(ref, 0, body, error);
             return;
         }
@@ -885,6 +889,15 @@ bool Backend::send(const QString &text) {
         addItems(sent, false);
     });
     return true;
+}
+
+void Backend::giveReplyBack(const QString &ref, qint64 quoted) {
+    if (!quoted)
+        return;
+    if (ref != m_currentRef)
+        m_repliesBack.insert(ref, quoted);
+    else if (!m_replyId && !m_editId)  // else the user is on to something else
+        replyTo(quoted);
 }
 
 void Backend::dropPending(const QString &ref, qint64 id) {
@@ -1189,26 +1202,31 @@ void Backend::sendFiles(const QStringList &paths) {
     if (m_rhId < 0 || m_currentRef.isEmpty())
         return;
     const QString ref = m_currentRef;
+    // The first file is the answer; the field is free again while it travels.
+    qint64 quoted = m_replyId;
     for (const QString &p : paths) {
         const QString path = p.startsWith("file:") ? QUrl(p).toLocalFile() : p;
         if (!QFileInfo(path).isFile()) {
             emit notice(tr("Not a file: %1").arg(path));
             continue;
         }
+        if (m_replyId)
+            cancelCompose();
         // The file goes to the phone first; the phone then sends it.
         m_client->send(QString("/store remote file %1 encrypt=off %2").arg(m_rhId).arg(path), -1,
-                       [this, ref, path](const QJsonObject &reply) {
+                       [this, ref, path, quoted = std::exchange(quoted, 0)](const QJsonObject &reply) {
                            const QString error = chatdata::errorOf(reply);
                            if (!error.isEmpty()) {
+                               giveReplyBack(ref, quoted);
                                emit notice(tr("Not sent: %1").arg(error));
                                return;
                            }
-                           sendStoredFile(ref, path, chatdata::resultOf(reply).value("remoteFileSource").toObject());
-                       });
+                           sendStoredFile(ref, path, chatdata::resultOf(reply).value("remoteFileSource").toObject(), quoted);
+                       }, CoreClient::File);
     }
 }
 
-void Backend::sendStoredFile(const QString &ref, const QString &localPath, const QJsonObject &fileSource) {
+void Backend::sendStoredFile(const QString &ref, const QString &localPath, const QJsonObject &fileSource, qint64 quoted) {
     QJsonObject content{{"type", "file"}, {"text", ""}};
     const QString suffix = QFileInfo(localPath).suffix().toLower();
     if (QStringList{"png", "jpg", "jpeg", "webp", "gif", "bmp"}.contains(suffix)) {
@@ -1231,16 +1249,15 @@ void Backend::sendStoredFile(const QString &ref, const QString &localPath, const
         }
     }
     QJsonObject composed{{"fileSource", fileSource}, {"msgContent", content}};
-    if (m_replyId && ref == m_currentRef) {
-        composed.insert("quotedItemId", m_replyId);
-        cancelCompose();
-    }
+    if (quoted)
+        composed.insert("quotedItemId", quoted);
     const QString json = QString::fromUtf8(QJsonDocument(QJsonArray{composed}).toJson(QJsonDocument::Compact));
     const QString command = ref.startsWith('*') ? QString("/_create %1 json %2").arg(ref, json)
                                                 : QString("/_send %1 live=off ttl=default sign=off json %2").arg(ref, json);
-    remote(command, [this](const QJsonObject &reply) {
+    remote(command, [this, ref, quoted](const QJsonObject &reply) {
         const QString error = chatdata::errorOf(reply);
         if (!error.isEmpty()) {
+            giveReplyBack(ref, quoted);
             emit notice(tr("Not sent: %1").arg(error));
             return;
         }
@@ -1298,7 +1315,7 @@ void Backend::fetchRemoteFile(const Message &m, bool open) {
                        }
                        if (open && QFileInfo::exists(local))
                            m_open(QUrl::fromLocalFile(local));
-                   });
+                   }, CoreClient::File);
 }
 
 void Backend::openFile(qint64 itemId) {

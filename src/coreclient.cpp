@@ -13,6 +13,11 @@ CoreClient::CoreClient(std::shared_ptr<Core> core, QObject *parent) : QObject(pa
     connect(&m_commands, &QThread::finished, m_commandWorker, &QObject::deleteLater);
     m_commands.setObjectName("mxchat-commands");
     m_commands.start();
+    m_fileWorker = new QObject;
+    m_fileWorker->moveToThread(m_files);
+    connect(m_files, &QThread::finished, m_fileWorker, &QObject::deleteLater);
+    m_files->setObjectName("mxchat-files");
+    m_files->start();
 }
 
 CoreClient::~CoreClient() {
@@ -21,23 +26,35 @@ CoreClient::~CoreClient() {
         QMutexLocker lock(&m_queue->mutex);
         m_queue->later.clear();
     }
+    {
+        QMutexLocker lock(&m_fileQueue->mutex);
+        m_fileQueue->now.clear();
+    }
+    m_files->quit();
+    // The phone session is stopped by now, which ends a transfer. One that still
+    // hangs is left to the end of the process, with the core it is using.
+    const bool idle = m_files->wait(3000);
+    if (idle)
+        delete m_files;
     if (m_listener) {
         // The listener wakes at least every half second to see the flag.
         m_listener->wait(2000);
         delete m_listener;
     }
-    QMetaObject::invokeMethod(m_commandWorker, [core = m_core] { core->close(); }, Qt::BlockingQueuedConnection);
+    if (idle)
+        QMetaObject::invokeMethod(m_commandWorker, [core = m_core] { core->close(); }, Qt::BlockingQueuedConnection);
     m_commands.quit();
     m_commands.wait(3000);
 }
 
 // Each post runs one piece of work: the first that matters now, else one that can wait.
 void CoreClient::post(std::function<void()> work, Priority priority) {
+    const std::shared_ptr<Queue> queue = priority == File ? m_fileQueue : m_queue;
     {
-        QMutexLocker lock(&m_queue->mutex);
-        (priority == Later ? m_queue->later : m_queue->now).enqueue(std::move(work));
+        QMutexLocker lock(&queue->mutex);
+        (priority == Later ? queue->later : queue->now).enqueue(std::move(work));
     }
-    QMetaObject::invokeMethod(m_commandWorker, [queue = m_queue] {
+    QMetaObject::invokeMethod(priority == File ? m_fileWorker : m_commandWorker, [queue] {
         std::function<void()> next;
         {
             QMutexLocker lock(&queue->mutex);

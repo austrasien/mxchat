@@ -229,10 +229,17 @@ QStringList FakeCore::commands() const {
     return m_commands;
 }
 
-void FakeCore::hold(bool held) {
+void FakeCore::hold(bool held, const QString &prefix) {
     QMutexLocker lock(&m_mutex);
     m_held = held;
+    m_heldPrefix = prefix;
     m_released.wakeAll();
+}
+
+// With m_mutex held.
+void FakeCore::waitWhileHeld(const QString &command) {
+    while (m_held && command.startsWith(m_heldPrefix))
+        m_released.wait(&m_mutex);
 }
 
 void FakeCore::refuse(const QString &prefix) {
@@ -250,6 +257,7 @@ QJsonObject FakeCore::local(const QString &command) {
     {
         QMutexLocker lock(&m_mutex);
         m_commands << command;
+        waitWhileHeld(command);
     }
     if (command.startsWith("/_start"))
         return QJsonObject{{"error", QJsonObject{{"type", "error"}, {"errorType", QJsonObject{{"type", "noActiveUser"}}}}}};
@@ -309,8 +317,7 @@ QJsonObject FakeCore::remote(int rhId, const QString &command) {
     {
         QMutexLocker lock(&m_mutex);
         m_commands << command;
-        while (m_held)
-            m_released.wait(&m_mutex);
+        waitWhileHeld(command);
         if (!m_refused.isEmpty() && command.startsWith(m_refused))
             return QJsonObject{{"remoteHostId", rhId}, {"error", QJsonObject{{"type", "refused"}}}};
     }

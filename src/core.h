@@ -72,8 +72,8 @@ public:
     void push(const QJsonObject &event);
     // Every command the app sent, in order.
     QStringList commands() const;
-    // The phone stops answering until let go, and refuses the commands that start so.
-    void hold(bool held);
+    // The commands that start with prefix wait until let go, and the phone refuses the commands that start so.
+    void hold(bool held, const QString &prefix = {});
     void refuse(const QString &prefix);
 
     // Builds a received text message event in a direct chat.
@@ -94,5 +94,7 @@ private:
     qint64 m_nextItem = 1000;
     QWaitCondition m_released;
     bool m_held = false;
+    QString m_heldPrefix;
+    void waitWhileHeld(const QString &command);
     QString m_refused;
 };

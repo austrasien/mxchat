@@ -556,6 +556,59 @@ private slots:
         QTRY_COMPARE(core->commands(), (QStringList{"/busy", "/now 1", "/now 2", "/later 1", "/later 2"}));
     }
 
+    void aFileOnItsWayHoldsNothingUp() {
+        QTemporaryDir dir;
+        QFile file(dir.path() + "/gros.bin");
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("x");
+        file.close();
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path() + "/data");
+        backend.start();
+        QTRY_COMPARE(backend.messageList().rowCount(), 5);
+        const qint64 first = backend.messageList().items().first().itemId;
+        const qint64 second = backend.messageList().items().at(1).itemId;
+        core->hold(true, "/store remote file");
+        backend.replyTo(first);
+        backend.sendFiles({file.fileName()});
+        QCOMPARE(backend.replyId(), 0);
+        QTRY_VERIFY(!core->commands().filter("/store remote file").isEmpty());
+        // Messages go out meanwhile, and an answer begun since stays the text's own.
+        QVERIFY(backend.send("pendant ce temps"));
+        QTRY_VERIFY(!isPending(backend.messageList().items().last().itemId));
+        backend.replyTo(second);
+        core->hold(false);
+        QTRY_COMPARE(core->commands().filter("fileSource").size(), 1);
+        QVERIFY(core->commands().filter("fileSource").first().contains(QString("\"quotedItemId\":%1").arg(first)));
+        QCOMPARE(backend.replyId(), second);
+    }
+
+    void aRefusedAnswerKeepsItsQuote() {
+        QTemporaryDir dir;
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path());
+        backend.start();
+        QTRY_COMPARE(backend.messageList().rowCount(), 5);
+        const qint64 first = backend.messageList().items().first().itemId;
+        QSignalSpy failed(&backend, &Backend::sendFailed);
+        core->refuse("/_send ");
+        backend.replyTo(first);
+        QVERIFY(backend.send("Oui"));
+        QCOMPARE(backend.replyId(), 0);
+        QTRY_COMPARE(failed.count(), 1);
+        QCOMPARE(backend.replyId(), first);
+        // In a chat left meanwhile, it waits there.
+        core->hold(true);
+        QVERIFY(backend.send("Oui"));
+        backend.selectRef("@3");
+        core->hold(false);
+        QTRY_COMPARE(failed.count(), 2);
+        QCOMPARE(backend.replyId(), 0);
+        backend.selectRef("@1");
+        QCOMPARE(backend.replyId(), first);
+        QVERIFY(!backend.replyText().isEmpty());
+    }
+
     void sentMessagesShowAtOnce() {
         QTemporaryDir dir;
         auto core = std::make_shared<FakeCore>();

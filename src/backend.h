@@ -257,7 +257,9 @@ private:
     void sendMx(const QString &ref, const QJsonObject &payload);
     void runEcoute(const QStringList &args, std::function<void(bool)> done = {});
     void saveAgents();
-    void sendStoredFile(const QString &ref, const QString &localPath, const QJsonObject &fileSource);
+    void sendStoredFile(const QString &ref, const QString &localPath, const QJsonObject &fileSource, qint64 quoted);
+    // What was not sent answered this message: the answer is open again.
+    void giveReplyBack(const QString &ref, qint64 quoted);
     QString localFilePath(const Message &m) const;
     void fetchRemoteFile(const Message &m, bool open);
 
@@ -286,6 +288,7 @@ private:
     QString m_replyAuthor;
     qint64 m_editId = 0;
     qint64 m_nextPending = kPendingBase;
+    QHash<QString, qint64> m_repliesBack;  // given back to a chat that was not open
     QStringList m_numbered;
     QVariantList m_tags;
     std::unique_ptr<Calls> m_calls;

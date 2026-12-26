@@ -13,7 +13,7 @@
 class Core;
 
 // Runs every call to the Core off the GUI thread: one thread works through the
-// commands in order (those that can wait after all the others), another waits for events. Both hand their results back to
+// commands in order (those that can wait after all the others), one moves files, another waits for events. Both hand their results back to
 // the GUI thread as queued signals, already parsed.
 class CoreClient : public QObject {
     Q_OBJECT
@@ -28,7 +28,10 @@ public:
     // empty string or the error.
     void open(const QString &dbPrefix, const QString &key, std::function<void(const QString &)> done);
     // Later: work nobody waits for, run only when nothing else is queued.
-    enum Priority { Now, Later };
+    // File: a file to or from the phone, which may take minutes: on a thread of
+    // its own, one after the other, while the commands go on. The core takes
+    // calls from several threads, and its phone session runs them side by side.
+    enum Priority { Now, Later, File };
     // A command for this computer's core; rhId < 0, or one run on the phone.
     void send(const QString &command, int rhId, Reply reply = {}, Priority priority = Now);
     // Runs command now and waits for it (quitting: stop the remote host cleanly).
@@ -47,6 +50,9 @@ private:
 
     std::shared_ptr<Core> m_core;
     std::shared_ptr<Queue> m_queue = std::make_shared<Queue>();
+    QThread *m_files = new QThread;
+    QObject *m_fileWorker = nullptr;
+    std::shared_ptr<Queue> m_fileQueue = std::make_shared<Queue>();
     QThread m_commands;
     QObject *m_commandWorker = nullptr;
     QThread *m_listener = nullptr;
