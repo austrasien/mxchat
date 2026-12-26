@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include <algorithm>
 #include <QSaveFile>
 
 #include "core.h"
@@ -167,6 +168,7 @@ void Backend::setWindowActive(bool active) {
         const int row = m_chats.indexOf(m_currentRef);
         if (row >= 0 && m_chats.at(row).unread > 0)
             markRead(m_currentRef);
+        catchUp();
     }
 }
 
@@ -321,7 +323,11 @@ void Backend::onEvent(const QJsonObject &event) {
     } else if (type == "chatItemsStatusesUpdated") {
         for (const QJsonValue &v : r.value("chatItems").toArray()) {
             const QJsonObject aci = v.toObject();
-            updateItem(aci.value("chatInfo").toObject(), aci.value("chatItem").toObject());
+            // A message written on the phone itself may come only as a status, never as new.
+            const QJsonObject item = aci.value("chatItem").toObject();
+            if (!chatdata::isHidden(item))
+                addMissing(chatdata::refOf(aci.value("chatInfo").toObject()), chatdata::messageFrom(item));
+            updateItem(aci.value("chatInfo").toObject(), item);
         }
     } else if (r.value("chatItem").toObject().contains("chatInfo")) {
         // File progress and the like: the event carries the message as it is now.
@@ -423,6 +429,40 @@ void Backend::fetchChat(const QString &ref) {
             m_messages.reset(items);
             setLoading(false);
         }
+    });
+}
+
+// Adds a message the open window was never told of, at its place; one older
+// than what is loaded waits for its page.
+void Backend::addMissing(const QString &ref, const Message &m) {
+    if (ref.isEmpty() || m.itemId <= 0)
+        return;
+    const auto missing = [&m](const QList<Message> &items) {
+        return !items.isEmpty() && m.itemId > items.first().itemId
+               && std::none_of(items.begin(), items.end(), [&m](const Message &old) { return old.itemId == m.itemId; });
+    };
+    auto cached = m_cache.find(ref);
+    if (cached != m_cache.end() && missing(*cached)) {
+        auto at = cached->end();
+        while (at != cached->begin() && (at - 1)->itemId > m.itemId)
+            --at;
+        cached->insert(at, m);
+    }
+    if (ref == m_currentRef && missing(m_messages.items()))
+        m_messages.upsert(m);
+    const int row = m_chats.indexOf(ref);
+    if (row >= 0 && m.time > m_chats.at(row).time)
+        m_chats.bump(ref, m_chats.at(row), m, false);
+}
+
+// Coming back to the window: what was written on the phone meanwhile joins the
+// open chat, without resetting the view.
+void Backend::catchUp() {
+    const QString ref = m_currentRef;
+    remote(QString("/_get chat %1 count=%2").arg(ref).arg(kPageSize), [this, ref](const QJsonObject &reply) {
+        for (const QJsonValue &v : chatdata::resultOf(reply).value("chat").toObject().value("chatItems").toArray())
+            if (const QJsonObject item = v.toObject(); !chatdata::isHidden(item))
+                addMissing(ref, chatdata::messageFrom(item));
     });
 }
 

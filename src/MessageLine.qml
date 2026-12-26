@@ -170,9 +170,11 @@ Item {
 
                     // What it answers, as a dim line with a bar.
                     RowLayout {
+                        objectName: "quote"
                         visible: line.quoteText !== ""
-                        Layout.fillWidth: !line.sent
-                        Layout.maximumWidth: parent.width
+                        // It may shrink: a long quote must not push the answer off the window.
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: line.sent ? Math.ceil(implicitWidth) : Number.POSITIVE_INFINITY
                         Layout.alignment: line.sent ? Qt.AlignRight : Qt.AlignLeft
                         spacing: 6
                         Rectangle { Layout.preferredWidth: 2; Layout.preferredHeight: quoteLabel.implicitHeight; color: theme.colors.muted || line.dim }
@@ -231,10 +233,14 @@ Item {
                     // A file: its name, size and where it stands; a click opens it.
                     RowLayout {
                         visible: line.fileName !== ""
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: Math.ceil(implicitWidth)
                         Layout.alignment: line.sent ? Qt.AlignRight : Qt.AlignLeft
                         spacing: 8
                         Label {
+                            Layout.fillWidth: true
                             text: "▤ " + line.fileName
+                            elide: Text.ElideMiddle
                             color: theme.colors.cyan || theme.accent
                             font.underline: fileHover.hovered
                             HoverHandler { id: fileHover; cursorShape: Qt.PointingHandCursor }

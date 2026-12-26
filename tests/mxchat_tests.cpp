@@ -1663,6 +1663,53 @@ private slots:
             QTRY_COMPARE(backend.chatList().at(0).ref, QString("@1"));
         }
 
+        // An answer to a long message, written on the phone: known only by its
+        // status, it still shows, whole and inside the window.
+        {
+            backend.selectRef("@3");
+            QTRY_COMPARE(backend.currentRef(), QString("@3"));
+            QTest::qWait(200);
+            const int count = backend.messages()->property("count").toInt();
+            QJsonObject event = FakeCore::incomingText(3, "Bruno Keller", 9500, "Ma réponse");
+            QJsonObject result = event.value("result").toObject();
+            QJsonArray items = result.value("chatItems").toArray();
+            QJsonObject aci = items.at(0).toObject();
+            QJsonObject chatItem = aci.value("chatItem").toObject();
+            chatItem.insert("chatDir", QJsonObject{{"type", "directSnd"}});
+            chatItem.insert("quotedItem", QJsonObject{{"chatDir", QJsonObject{{"type", "directRcv"}}},
+                                                      {"content", QJsonObject{{"type", "text"}, {"text", QString("Un long message cité. ").repeated(40)}}}});
+            aci.insert("chatItem", chatItem);
+            items.replace(0, aci);
+            result.insert("type", "chatItemsStatusesUpdated");
+            result.insert("chatItems", items);
+            event.insert("result", result);
+            core->push(event);
+            QTRY_COMPARE(backend.messages()->property("count").toInt(), count + 1);
+            core->push(event);
+            QTest::qWait(200);
+            QCOMPARE(backend.messages()->property("count").toInt(), count + 1);
+            QQuickItem *answer = nullptr;
+            std::function<void(QQuickItem *)> look = [&](QQuickItem *at) {
+                if (at->objectName() == "messageText" && at->property("text").toString().contains("Ma réponse"))
+                    answer = at;
+                for (QQuickItem *child : at->childItems())
+                    look(child);
+            };
+            QTRY_VERIFY((look(window->contentItem()), answer && answer->isVisible()));
+            // A window tiled narrower must bring the answer back in with it.
+            const QSize size = window->size();
+            for (const int width : {size.width(), size.width() + 600, size.width() - 200}) {
+                window->resize(width, size.height());
+                QTRY_COMPARE(window->width(), width);
+                QTest::qWait(200);
+                grab(QString("answer-%1").arg(width));
+                const qreal right = answer->mapToScene(QPointF(answer->width(), 0)).x();
+                QVERIFY2(right <= width, qPrintable(QString("text ends at %1 of %2").arg(right).arg(width)));
+            }
+            window->resize(size);
+            QTRY_COMPARE(window->size(), size);
+        }
+
         // The time that shows under the mouse never moves the text.
         {
             int hovered = 0;

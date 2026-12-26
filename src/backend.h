@@ -236,6 +236,8 @@ private:
     void onConnected(int rhId, const QString &name);
     void loadChats();
     void fetchChat(const QString &ref);
+    void addMissing(const QString &ref, const Message &m);
+    void catchUp();
     void markRead(const QString &ref);
     void addItems(const QJsonArray &items, bool fromEvent);
     void updateItem(const QJsonObject &chatInfo, const QJsonObject &chatItem);

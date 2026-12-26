@@ -255,11 +255,16 @@ void MessageModel::upsert(const Message &message) {
             return;
         }
     }
-    const int row = int(m_items.size());
+    // Nearly always the end; one learnt of late goes back to its place.
+    int row = int(m_items.size());
+    while (row > 0 && m_items[row - 1].itemId > message.itemId)
+        --row;
     beginInsertRows({}, row, row);
-    m_items.append(message);
+    m_items.insert(row, message);
     endInsertRows();
     emit countChanged();
+    if (row + 1 < m_items.size())
+        emit dataChanged(index(row + 1), index(row + 1));
 }
 
 void MessageModel::remove(qint64 itemId) {
