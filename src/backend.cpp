@@ -133,6 +133,10 @@ Backend::Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent)
     m_reconnect.setSingleShot(true);
     m_reconnect.setInterval(1500);
     connect(&m_reconnect, &QTimer::timeout, this, &Backend::reconnect);
+    setPhoneWatch(30000, 10000);
+    m_silence.setSingleShot(true);
+    connect(&m_ping, &QTimer::timeout, this, &Backend::ping);
+    connect(&m_silence, &QTimer::timeout, this, [this] { setAnswering(false); });
     connect(&m_chats, &QAbstractItemModel::rowsMoved, this, &Backend::currentChanged);
     connect(&m_chats, &QAbstractItemModel::rowsInserted, this, &Backend::currentChanged);
     connect(&m_chats, &QAbstractItemModel::modelReset, this, &Backend::currentChanged);
@@ -178,6 +182,8 @@ void Backend::setWindowActive(bool active) {
             markRead(m_currentRef);
         catchUp();
     }
+    if (active)
+        ping();
 }
 
 void Backend::start() {
@@ -260,9 +266,13 @@ void Backend::startHost(const QJsonObject &hostList) {
 }
 
 void Backend::reconnect() {
-    if (!m_client || m_rhId >= 0)
+    if (!m_client || (m_rhId >= 0 && m_answering))
         return;
     m_reconnect.stop();
+    if (m_rhId >= 0) {
+        leavePhone();
+        setState("disconnected");
+    }
     auto restart = [this](const QJsonObject &) {
         m_client->send("/list remote hosts", -1, [this](const QJsonObject &reply) { startHost(reply); });
     };
@@ -307,7 +317,7 @@ void Backend::onEvent(const QJsonObject &event) {
     if (type == "remoteHostStopped") {
         if (m_stopped)
             return;
-        m_rhId = -1;
+        leavePhone();
         m_hostStarted = false;
         setState("disconnected");
         // Offer a new session right away; the phone scans the new code.
@@ -367,8 +377,50 @@ void Backend::onConnected(int rhId, const QString &name) {
     if (!name.isEmpty())
         m_hostName = name;
     m_invitation.clear();
+    m_answering = true;
+    m_pinging = false;
+    m_ping.start();
     setState("connected");
     loadChats();
+}
+
+void Backend::setPhoneWatch(int everyMs, int limitMs) {
+    m_ping.setInterval(everyMs);
+    m_silence.setInterval(limitMs);
+}
+
+void Backend::setAnswering(bool answering) {
+    if (answering == m_answering)
+        return;
+    m_answering = answering;
+    emit stateChanged();
+}
+
+// It takes its turn behind the other commands, so one that hangs shows too.
+void Backend::ping() {
+    if (m_rhId < 0 || m_pinging)
+        return;
+    m_pinging = true;
+    m_silence.start();
+    remote("/u", [this](const QJsonObject &reply) {
+        if (m_rhId < 0)
+            return;
+        m_pinging = false;
+        m_silence.stop();
+        // The core's own word that the phone could not be reached is no answer.
+        setAnswering(!reply.isEmpty()
+                     && reply.value("error").toObject().value("type").toString() != "errorRemoteHost");
+    });
+}
+
+void Backend::leavePhone() {
+    m_rhId = -1;
+    m_ping.stop();
+    m_silence.stop();
+    m_pinging = false;
+    m_answering = true;
+    if (m_client)
+        m_client->abandon(tr("the phone does not answer"));
 }
 
 void Backend::remote(const QString &command, std::function<void(const QJsonObject &)> reply, bool later) {
@@ -378,12 +430,16 @@ void Backend::remote(const QString &command, std::function<void(const QJsonObjec
 
 void Backend::loadChats() {
     remote("/u", [this](const QJsonObject &reply) {
+        if (m_rhId < 0)
+            return;
         m_userId = chatdata::resultOf(reply).value("user").toObject().value("userId").toInteger(-1);
         if (m_userId < 0) {
             setState("error", tr("The phone has no active profile."));
             return;
         }
         remote(QString("/_get chats %1 pcc=on").arg(m_userId), [this](const QJsonObject &reply) {
+            if (m_rhId < 0)
+                return;  // the phone left first: keep the list there is
             QList<ChatEntry> entries;
             for (const QJsonValue &v : chatdata::resultOf(reply).value("chats").toArray()) {
                 const ChatEntry e = chatdata::entryFrom(v.toObject());
@@ -393,6 +449,8 @@ void Backend::loadChats() {
             m_chats.reset(entries);
             emit tagsChanged();
             remote(QString("/_get tags %1").arg(m_userId), [this](const QJsonObject &reply) {
+                if (m_rhId < 0)
+                    return;
                 readTags(chatdata::resultOf(reply).value("userTags").toArray());
             });
             if (m_chats.indexOf(m_currentRef) < 0 && m_chats.rowCount() > 0)

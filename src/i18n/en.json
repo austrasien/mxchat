@@ -1,4 +1,5 @@
 {
+  "%1 does not answer · Ctrl+R for a new code": "%1 does not answer · Ctrl+R for a new code",
   "%1 follows your call": "%1 follows your call",
   "%1 listens to your meeting": "%1 listens to your meeting",
   "%1 no longer follows your call": "%1 no longer follows your call",
@@ -184,6 +185,7 @@
   "sending…": "sending…",
   "starting": "starting",
   "starting…": "starting…",
+  "the phone does not answer": "the phone does not answer",
   "waiting for an answer…": "waiting for an answer…",
   "waiting for the phone": "waiting for the phone",
   "you": "you",

@@ -208,7 +208,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+J"; enabled: win.currentIsAgent; onActivated: backend.toggleAgentCall() }
     Shortcut { sequence: "Ctrl+O"; enabled: win.connected; onActivated: win.selectedRow >= 0 && win.selectedItem() && win.selectedItem().fileName !== "" ? win.openFile() : backend.chooseFiles() }
     Shortcut { sequence: "Ctrl+End"; enabled: !win.overlayOpen; onActivated: messages.toEnd() }
-    Shortcut { sequence: "Ctrl+R"; enabled: !win.connected; onActivated: backend.reconnect() }
+    Shortcut { sequence: "Ctrl+R"; enabled: !win.connected || !backend.answering; onActivated: backend.reconnect() }
     Shortcut { sequences: ["F1", "Ctrl+?", "Ctrl+/"]; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequences: ["Ctrl+Q", "Ctrl+W"]; onActivated: Qt.quit() }
     // Ctrl+1 … Ctrl+0 open chats I … X, as in MessagesX.
@@ -737,7 +737,7 @@ ApplicationWindow {
                 Label {
                     objectName: "status"
                     text: "●"
-                    color: win.connected ? (theme.colors.green || theme.accent)
+                    color: win.connected && backend.answering ? (theme.colors.green || theme.accent)
                          : backend.state === "error" ? (theme.colors.red || theme.accent)
                          : (theme.colors.yellow || theme.accent)
                     font.pixelSize: Math.max(9, win.font.pixelSize - 2)
@@ -749,7 +749,8 @@ ApplicationWindow {
                     elide: Text.ElideRight
                     color: win.dim
                     font.pixelSize: Math.max(9, win.font.pixelSize - 2)
-                    text: win.connected ? qsTr("connected to %1").arg(backend.hostName)
+                    text: win.connected && !backend.answering ? qsTr("%1 does not answer · Ctrl+R for a new code").arg(backend.hostName)
+                        : win.connected ? qsTr("connected to %1").arg(backend.hostName)
                         : backend.state === "error" ? qsTr("error")
                         : backend.state === "disconnected" ? qsTr("disconnected")
                         : backend.state === "starting" ? qsTr("starting")

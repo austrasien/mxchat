@@ -7,6 +7,9 @@
 #include <QPointer>
 #include <QSemaphore>
 
+#include <algorithm>
+#include <utility>
+
 namespace {
 std::atomic_bool s_leftBehind = false;
 }
@@ -14,6 +17,12 @@ std::atomic_bool s_leftBehind = false;
 bool CoreClient::leftBehind() { return s_leftBehind; }
 
 CoreClient::CoreClient(std::shared_ptr<Core> core, QObject *parent) : QObject(parent), m_core(std::move(core)) {
+    startWorkers();
+}
+
+void CoreClient::startWorkers() {
+    m_commands = new QThread;
+    m_files = new QThread;
     m_commandWorker = new QObject;
     m_commandWorker->moveToThread(m_commands);
     connect(m_commands, &QThread::finished, m_commandWorker, &QObject::deleteLater);
@@ -24,6 +33,41 @@ CoreClient::CoreClient(std::shared_ptr<Core> core, QObject *parent) : QObject(pa
     connect(m_files, &QThread::finished, m_fileWorker, &QObject::deleteLater);
     m_files->setObjectName("mxchat-files");
     m_files->start();
+}
+
+// The threads end once the call they are on comes back, if it ever does.
+void CoreClient::retireWorkers() {
+    for (const auto &queue : {m_queue, m_fileQueue}) {
+        QMutexLocker lock(&queue->mutex);
+        queue->now.clear();
+        queue->later.clear();
+    }
+    m_retired.removeIf([](QThread *thread) {
+        const bool ended = thread->isFinished();
+        if (ended)
+            delete thread;
+        return ended;
+    });
+    for (QThread *thread : {m_commands, m_files}) {
+        thread->quit();
+        m_retired << thread;
+    }
+    m_queue = std::make_shared<Queue>();
+    m_fileQueue = std::make_shared<Queue>();
+}
+
+void CoreClient::abandon(const QString &error) {
+    if (std::none_of(m_calls.begin(), m_calls.end(), [](const auto &call) { return call->phone; }))
+        return;
+    retireWorkers();
+    startWorkers();
+    const auto calls = std::exchange(m_calls, {});
+    for (const auto &call : calls)
+        call->done = true;
+    const QJsonObject answer{{"error", QJsonObject{{"type", error}}}};
+    for (const auto &call : calls)
+        if (call->phone && call->reply)
+            call->reply(answer);
 }
 
 CoreClient::~CoreClient() {
@@ -39,9 +83,15 @@ CoreClient::~CoreClient() {
     m_files->quit();
     // The phone session is stopped by now, which ends a transfer. One that still
     // hangs is left to the end of the process, with the core it is using.
-    const bool idle = m_files->wait(3000);
+    bool idle = m_files->wait(3000);
     if (idle)
         delete m_files;
+    for (QThread *thread : std::as_const(m_retired)) {
+        if (thread->wait(200))
+            delete thread;
+        else
+            idle = false;
+    }
     if (m_listener) {
         // The listener wakes at least every half second to see the flag.
         if (m_listener->wait(2000))
@@ -121,14 +171,20 @@ void CoreClient::open(const QString &dbPrefix, const QString &key, std::function
 
 void CoreClient::send(const QString &command, int rhId, Reply reply, Priority priority) {
     QPointer<CoreClient> self(this);
-    post([self, core = m_core, command, rhId, reply] {
+    auto call = std::make_shared<Call>();
+    call->reply = std::move(reply);
+    call->phone = rhId >= 0 || priority == File;
+    m_calls << call;
+    post([self, core = m_core, command, rhId, call] {
         const QJsonObject res = rhId < 0 ? core->local(command) : core->remote(rhId, command);
-        if (!reply)
-            return;
         QMetaObject::invokeMethod(
-            qApp, [self, res, reply] {
-                if (self)
-                    reply(res);
+            qApp, [self, res, call] {
+                if (!self || call->done)
+                    return;
+                call->done = true;
+                self->m_calls.removeOne(call);
+                if (call->reply)
+                    call->reply(res);
             },
             Qt::QueuedConnection);
     }, priority);

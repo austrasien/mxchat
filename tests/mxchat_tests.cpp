@@ -572,6 +572,47 @@ private slots:
         core->hold(false);
     }
 
+    void aPhoneThatStopsAnsweringShows() {
+        QTemporaryDir dir;
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path());
+        backend.setPhoneWatch(50, 200);
+        backend.start();
+        QTRY_COMPARE(backend.messageList().rowCount(), 5);
+        QTest::qWait(400);
+        QVERIFY(backend.answering());
+        // Back by itself: the same session goes on.
+        core->hold(true, "/u");
+        QTRY_VERIFY(!backend.answering());
+        QCOMPARE(backend.state(), QString("connected"));
+        core->hold(false);
+        QTRY_VERIFY(backend.answering());
+        // Gone for good, with a message on its way that holds up every other command.
+        QSignalSpy failed(&backend, &Backend::sendFailed);
+        core->hold(true, "/_send ");
+        QVERIFY(backend.send("perdu"));
+        QTRY_VERIFY(!backend.answering());
+        const auto starts = [&core] { return core->commands().filter("/start remote host").size(); };
+        QCOMPARE(starts(), 1);
+        backend.reconnect();
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().at(2).toString(), QString("perdu"));
+        QTRY_COMPARE(starts(), 2);
+        QTRY_COMPARE(backend.state(), QString("connected"));
+        QVERIFY(backend.answering());
+        QCOMPARE(backend.chatList().rowCount(), 5);
+        // The old command's late answer changes nothing.
+        core->hold(false);
+        QTest::qWait(300);
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(backend.messageList().rowCount(), 5);
+        QVERIFY(backend.answering());
+        // Answering, there is nothing to reconnect.
+        backend.reconnect();
+        QTest::qWait(100);
+        QCOMPARE(starts(), 2);
+    }
+
     void aFileOnItsWayHoldsNothingUp() {
         QTemporaryDir dir;
         QFile file(dir.path() + "/gros.bin");

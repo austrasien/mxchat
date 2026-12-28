@@ -35,6 +35,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString invitation READ invitation NOTIFY stateChanged)
     Q_PROPERTY(QString sessionCode READ sessionCode NOTIFY stateChanged)
     Q_PROPERTY(QString hostName READ hostName NOTIFY stateChanged)
+    // False while connected to a phone that answers nothing: a phone cut from the
+    // network ends no connection, so the core goes on calling it connected.
+    Q_PROPERTY(bool answering READ answering NOTIFY stateChanged)
     Q_PROPERTY(QObject *chats READ chats CONSTANT)
     Q_PROPERTY(QObject *messages READ messages CONSTANT)
     Q_PROPERTY(QObject *switcher READ switcher CONSTANT)
@@ -88,6 +91,9 @@ public:
     QString invitation() const { return m_invitation; }
     QString sessionCode() const { return m_sessionCode; }
     QString hostName() const { return m_hostName; }
+    bool answering() const { return m_answering; }
+    // How often the phone is asked for a sign of life, and how long it has to give it.
+    void setPhoneWatch(int everyMs, int limitMs);
     QObject *chats() { return &m_chats; }
     QObject *messages() { return &m_messages; }
     QObject *switcher() { return &m_switcher; }
@@ -236,6 +242,10 @@ private:
     void startHost(const QJsonObject &hostList);
     void onEvent(const QJsonObject &event);
     void onConnected(int rhId, const QString &name);
+    void ping();
+    void setAnswering(bool answering);
+    // The session is over: whatever still waits for the phone gets an error.
+    void leavePhone();
     void loadChats();
     // later: a chat nobody is waiting for, after everything the user asks.
     void fetchChat(const QString &ref, bool later = false);
@@ -325,4 +335,8 @@ private:
     bool m_loading = false;
     bool m_windowActive = true;
     QTimer m_reconnect;
+    QTimer m_ping;
+    QTimer m_silence;
+    bool m_pinging = false;
+    bool m_answering = true;
 };

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QList>
 #include <QMutex>
 #include <QObject>
 #include <QQueue>
@@ -40,6 +41,10 @@ public:
     void send(const QString &command, int rhId, Reply reply = {}, Priority priority = Now);
     // Runs command now and waits for it (quitting: stop the remote host cleanly).
     QJsonObject sendAndWait(const QString &command, int rhId, int timeoutMs);
+    // Gives up on every command the phone has not answered: each gets this error
+    // for a reply, a late answer is dropped, and what comes next runs on fresh
+    // threads, since a call that hangs keeps the one it is on.
+    void abandon(const QString &error);
 
 signals:
     void event(const QJsonObject &event);
@@ -50,14 +55,24 @@ private:
         QQueue<std::function<void()>> now;
         QQueue<std::function<void()>> later;
     };
+    // A command not answered yet. Only the GUI thread looks inside.
+    struct Call {
+        Reply reply;
+        bool phone = false;
+        bool done = false;
+    };
     void post(std::function<void()> work, Priority priority = Now);
+    void startWorkers();
+    void retireWorkers();
 
     std::shared_ptr<Core> m_core;
     std::shared_ptr<Queue> m_queue = std::make_shared<Queue>();
-    QThread *m_files = new QThread;
+    QList<std::shared_ptr<Call>> m_calls;
+    QList<QThread *> m_retired;
+    QThread *m_files = nullptr;
     QObject *m_fileWorker = nullptr;
     std::shared_ptr<Queue> m_fileQueue = std::make_shared<Queue>();
-    QThread *m_commands = new QThread;
+    QThread *m_commands = nullptr;
     QObject *m_commandWorker = nullptr;
     QThread *m_listener = nullptr;
     std::shared_ptr<std::atomic_bool> m_stop = std::make_shared<std::atomic_bool>(false);
