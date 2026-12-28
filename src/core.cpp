@@ -73,10 +73,12 @@ QString SimplexCore::open(const QString &dbPrefix, const QString &key) {
         return QObject::tr("This SimpleX core lacks the functions Messages X needs");
 
     // The same runtime options as the SimpleX desktop app: a larger allocation
-    // area, and the non-moving collector, which keeps pauses short.
-    static char arg0[] = "simplex", rts[] = "+RTS", a[] = "-A64m", h[] = "-H64m", xn[] = "-xn";
-    static char *argv[] = {arg0, rts, a, h, xn, nullptr};
-    int argc = 5;
+    // area, and the non-moving collector, which keeps pauses short. Ours: at most
+    // one idle collection a minute. Without it, each return of receive() at rest
+    // starts a full one, twice a second: 3 % of a processor for nothing.
+    static char arg0[] = "simplex", rts[] = "+RTS", a[] = "-A64m", h[] = "-H64m", xn[] = "-xn", iw[] = "-Iw60";
+    static char *argv[] = {arg0, rts, a, h, xn, iw, nullptr};
+    int argc = 6;
     char **pargv = argv;
     hsInit(&argc, &pargv);
 
