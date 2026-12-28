@@ -21,7 +21,9 @@
 #include "coreclient.h"
 #include "calls.h"
 #include "fonts.h"
+#include "lockwatch.h"
 #include "log.h"
+#include "pickup.h"
 #include "portalfilepicker.h"
 #include "qrcode.h"
 #include "theme.h"
@@ -97,6 +99,16 @@ static int run(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
     Windows windows(&engine, &backend, qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()));
+    // The code for a phone already linked, fetched over Tailscale instead of scanned.
+    Pickup pickup;
+    LockWatch lock;
+    if (!fake) {
+        QObject::connect(&backend, &Backend::stateChanged, &pickup, [&] {
+            pickup.offer(backend.state() == "waiting" ? backend.invitation() : QString());
+        });
+        QObject::connect(&lock, &LockWatch::lockedChanged, &backend, &Backend::setLocked);
+        lock.start();
+    }
     backend.start();
     if (!fake && backend.state() != "error")
         windows.listen(socket);

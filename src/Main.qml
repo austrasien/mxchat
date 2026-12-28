@@ -175,6 +175,22 @@ ApplicationWindow {
     // Deleting asks for the same key twice, within three seconds.
     property var armedDelete: 0
     Timer { id: disarm; interval: 3000; onTriggered: win.armedDelete = 0 }
+    // Unlinking the phone takes a second press too.
+    property bool armedForget: false
+    Timer { id: disarmForget; interval: 4000; onTriggered: win.armedForget = false }
+    Shortcut {
+        sequence: "Ctrl+Shift+R"
+        enabled: backend.state === "waiting"
+        onActivated: {
+            if (win.armedForget) {
+                win.armedForget = false
+                backend.forgetPhone()
+            } else {
+                win.armedForget = true
+                disarmForget.restart()
+            }
+        }
+    }
     function remove() {
         const id = selectedId()
         if (!id)

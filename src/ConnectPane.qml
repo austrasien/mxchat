@@ -69,7 +69,7 @@ Item {
             color: pane.phase === "error" ? theme.foreground : pane.dim
             text: pane.phase === "error" ? backend.errorText
                 : pane.phase === "pairing" ? qsTr("On the phone, open Use from desktop, then Link a desktop, and scan this code.")
-                : pane.phase === "waiting" ? qsTr("On the phone (%1), open Use from desktop and scan this code.").arg(backend.hostName)
+                : pane.phase === "waiting" ? qsTr("On the phone (%1), open Use from desktop: it connects by itself over Tailscale, or scan this code.").arg(backend.hostName)
                 : pane.phase === "verifying" ? qsTr("Check that the phone shows the same code, then confirm there.")
                 : pane.phase === "disconnected" ? qsTr("A new code is on its way.")
                 : ""
@@ -81,6 +81,16 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             color: pane.dim
             text: qsTr("Ctrl+R for a new code")
+            font.pixelSize: Math.max(9, win.font.pixelSize - 1)
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: pane.phase === "waiting"
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            color: win.armedForget ? (theme.colors.red || theme.accent) : pane.dim
+            text: win.armedForget ? qsTr("Ctrl+Shift+R again to unlink the phone and delete the files fetched from it here")
+                                  : qsTr("If the phone forgot this computer: Ctrl+Shift+R to link it again")
             font.pixelSize: Math.max(9, win.font.pixelSize - 1)
         }
     }

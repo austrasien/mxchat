@@ -18,6 +18,11 @@ that the phone reconnects from the same screen. Ctrl+R makes a new code.
 Never run it alongside another SimpleX desktop app
 that uses the same phone link.
 
+A phone already linked needs no scan: open Use from desktop on it, and it fetches the code over
+Tailscale (port 45602, only while a code waits). That takes MessagesX 7.0.7.6 or later on the phone,
+and one scan with it; the code is of no use to any other phone. Locking the screen lets the phone go,
+after the call if there is one. If the phone forgot this computer, Ctrl+Shift+R twice links it again.
+
 ## Several windows
 
 The app can show a chat per window, for one on each workspace: Ctrl+N gives the open chat a window of

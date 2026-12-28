@@ -165,6 +165,7 @@ Backend::Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent)
             watcher->deleteLater();
         });
     });
+    connect(m_calls.get(), &Calls::changed, this, &Backend::pauseWhenFree);
     m_ecoute = QDir::homePath() + "/.local/bin/ecoute-reunion";
     m_irlMark = QDir::homePath() + "/.local/state/ecoute-reunion/irl";
     QDBusConnection::sessionBus().connect("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
@@ -307,6 +308,57 @@ void Backend::setHostWatch(int limitMs, int retryMs) {
     m_reconnect.setInterval(retryMs);
 }
 
+void Backend::setLocked(bool locked) {
+    if (locked == m_shared->locked)
+        return;
+    m_shared->locked = locked;
+    Log::line("session", locked ? "the screen is locked" : "the screen is unlocked");
+    if (locked) {
+        pauseWhenFree();
+    } else if (std::exchange(m_shared->paused, false)) {
+        reconnect();
+    }
+}
+
+void Backend::pauseWhenFree() {
+    if (!m_shared->locked || m_shared->paused || !m_client || m_stopped || !m_calls->state().isEmpty())
+        return;
+    m_shared->paused = true;
+    m_reconnect.stop();
+    m_shared->hostAnswer.stop();
+    m_shared->hostTries = 0;
+    const int id = m_rhId >= 0 ? m_rhId : m_knownHost;
+    const bool started = m_hostStarted || m_rhId >= 0;
+    leavePhone();
+    m_hostStarted = false;
+    m_invitation.clear();
+    setState("disconnected");
+    if (started)
+        m_client->send(id < 0 ? QString("/stop remote host new") : QString("/stop remote host %1").arg(id), -1);
+}
+
+void Backend::forgetPhone() {
+    if (!m_client || m_rhId >= 0 || m_knownHost < 0 || m_shared->paused)
+        return;
+    const int id = m_knownHost;
+    const QString stop = QString("/stop remote host %1").arg(id);
+    m_hostStarted = false;
+    m_invitation.clear();
+    setState("disconnected");
+    m_shared->hostAnswer.start();
+    m_client->send(stop, -1, [this, id](const QJsonObject &) {
+        m_client->send(QString("/delete remote host %1").arg(id), -1, [this](const QJsonObject &reply) {
+            if (const QString error = chatdata::errorOf(reply); !error.isEmpty()) {
+                hostFailed(error);
+                return;
+            }
+            m_knownHost = -1;
+            m_hostName.clear();
+            reconnect();
+        });
+    });
+}
+
 void Backend::hostFailed(const QString &error) {
     m_shared->hostAnswer.stop();
     Log::line("session", QStringLiteral("no code, try %1 of %2").arg(m_shared->hostTries + 1).arg(kHostTries));
@@ -319,6 +371,8 @@ void Backend::hostFailed(const QString &error) {
 }
 
 void Backend::startHost(const QJsonObject &hostList) {
+    if (m_shared->paused)
+        return;
     // Without the list, the phone would be taken for a new one.
     if (const QString error = chatdata::errorOf(hostList); !error.isEmpty()) {
         hostFailed(error);
@@ -363,6 +417,11 @@ void Backend::startHost(const QJsonObject &hostList) {
         }
         m_shared->hostAnswer.stop();
         m_shared->hostTries = 0;
+        // Locked while the code was on its way.
+        if (m_shared->paused) {
+            m_client->send(m_knownHost < 0 ? QString("/stop remote host new") : QString("/stop remote host %1").arg(m_knownHost), -1);
+            return;
+        }
         m_hostStarted = true;
         m_invitation = chatdata::resultOf(reply).value("invitation").toString();
         m_sessionCode.clear();
@@ -373,7 +432,7 @@ void Backend::startHost(const QJsonObject &hostList) {
 }
 
 void Backend::reconnect() {
-    if (!m_client || (m_rhId >= 0 && m_answering))
+    if (!m_client || m_shared->paused || (m_rhId >= 0 && m_answering))
         return;
     m_reconnect.stop();
     if (m_rhId >= 0) {
@@ -412,7 +471,7 @@ void Backend::onEvent(const QJsonObject &event) {
     }
     if (type == "remoteHostSessionCode") {
         m_sessionCode = r.value("sessionCode").toString();
-        if (m_rhId < 0)
+        if (m_rhId < 0 && !m_shared->paused)
             setState("verifying");
         return;
     }
@@ -424,7 +483,7 @@ void Backend::onEvent(const QJsonObject &event) {
         return;
     }
     if (type == "remoteHostStopped") {
-        if (m_stopped)
+        if (m_stopped || m_shared->paused)
             return;
         leavePhone();
         m_hostStarted = false;
@@ -480,6 +539,10 @@ void Backend::onEvent(const QJsonObject &event) {
 }
 
 void Backend::onConnected(int rhId, const QString &name) {
+    if (m_shared->paused) {
+        m_client->send(QString("/stop remote host %1").arg(rhId), -1);
+        return;
+    }
     m_rhId = rhId;
     m_knownHost = rhId;
     m_hostStarted = true;

@@ -77,6 +77,8 @@ struct Shared {
     QTimer reconnect;
     QTimer hostAnswer;  // how long the core has to come up with a new code
     int hostTries = 0;
+    bool locked = false;  // the screen
+    bool paused = false;  // the phone let go until it is unlocked
     QHash<QString, qint64> busySeen;  // the newest sign of each agent, by its message's id
     QTimer ping;
     QTimer silence;
@@ -155,6 +157,11 @@ public:
     // a closed window's view waits for the next window, so that what it asked
     // of the phone still has where to land.
     Backend *addView();
+    // A locked screen lets the phone go, since the session reads every chat; a call
+    // going on is finished first. Unlocked, there is a new code for the phone.
+    void setLocked(bool locked);
+    // Unlinks the phone from this computer, for one that forgot it: the next code links anew.
+    Q_INVOKABLE void forgetPhone();
     // How long a new code may take, and the wait before trying again.
     void setHostWatch(int limitMs, int retryMs);
     bool isFirst() const { return m_root == this; }
@@ -333,6 +340,7 @@ private:
     void leavePhone();
     // No code for the phone to scan: tries again twice, then says why.
     void hostFailed(const QString &error);
+    void pauseWhenFree();
     void loadChats();
     // later: a chat nobody is waiting for, after everything the user asks.
     void fetchChat(const QString &ref, bool later = false);

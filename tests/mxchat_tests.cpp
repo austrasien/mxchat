@@ -32,7 +32,9 @@
 #include "models.h"
 #include "qrcode.h"
 #include "theme.h"
+#include "lockwatch.h"
 #include "log.h"
+#include "pickup.h"
 #include "translator.h"
 #include "windows.h"
 
@@ -784,6 +786,73 @@ private slots:
         core->hold(false);
         QTRY_VERIFY(backend.answering());
         QTRY_COMPARE(reads(), asked + 1);
+    }
+
+    void theCodeIsHandedOutOnlyOverTailscale() {
+        const auto code = [](const char *ip) { return QString("xrcp:/abc_-=@%1:45601#/?v=1&app=x").arg(ip); };
+        QCOMPARE(Pickup::addressOf(code("100.64.0.9")), QHostAddress("100.64.0.9"));
+        QVERIFY(Pickup::isTailscale(QHostAddress("100.127.255.1")));
+        for (const char *other : {"100.128.0.1", "192.168.1.4", "127.0.0.1", "10.0.0.1", "::1"})
+            QVERIFY2(!Pickup::isTailscale(QHostAddress(other)), other);
+        // Off Tailscale the door stays shut.
+        Pickup pickup;
+        pickup.offer(code("127.0.0.1"));
+        QVERIFY(!pickup.isListening());
+        pickup.offer(QString());
+        QVERIFY(!pickup.isListening());
+        pickup.offer("not a code");
+        QVERIFY(!pickup.isListening());
+    }
+
+    void aLockedScreenLetsThePhoneGo() {
+        QTemporaryDir dir;
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path());
+        backend.setHostWatch(5000, 50);
+        backend.start();
+        QTRY_COMPARE(backend.messageList().rowCount(), 5);
+        const auto count = [&core](const char *what) { return core->commands().filter(what).size(); };
+        backend.setLocked(true);
+        QCOMPARE(backend.state(), QString("disconnected"));
+        QTRY_COMPARE(count("/stop remote host 1"), 1);
+        // Neither the phone's end, nor Ctrl+R, brings it back while locked.
+        core->push(QJsonObject{{"result", QJsonObject{{"type", "remoteHostStopped"}, {"remoteHostId_", 1}}}});
+        backend.reconnect();
+        QTest::qWait(300);
+        QCOMPARE(count("/start remote host"), 1);
+        QCOMPARE(backend.state(), QString("disconnected"));
+        backend.setLocked(false);
+        QTRY_COMPARE(backend.state(), QString("connected"));
+        QCOMPARE(count("/start remote host"), 2);
+    }
+
+    void theLockIsReadFromHyprland() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/hypr";
+        QLocalServer hyprland;
+        QByteArray answer = "{\"locked\": false}";
+        connect(&hyprland, &QLocalServer::newConnection, this, [&] {
+            QLocalSocket *socket = hyprland.nextPendingConnection();
+            connect(socket, &QLocalSocket::readyRead, socket, [&answer, socket] {
+                if (socket->readAll() == "j/locked")
+                    socket->write(answer);
+                socket->disconnectFromServer();
+            });
+        });
+        QVERIFY(hyprland.listen(path));
+        LockWatch watch(path);
+        QSignalSpy spy(&watch, &LockWatch::lockedChanged);
+        watch.start(20);
+        QTest::qWait(150);
+        QCOMPARE(spy.count(), 0);
+        answer = "{\"locked\": true}";
+        QTRY_COMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(0).toBool(), true);
+        answer = "unknown request";
+        QTest::qWait(150);
+        QCOMPARE(spy.count(), 1);
+        answer = "{\"locked\": false}";
+        QTRY_COMPARE(spy.count(), 2);
     }
 
     void aCodeThatNeverComesIsAskedAgain() {
