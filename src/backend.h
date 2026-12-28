@@ -65,6 +65,8 @@ struct Shared {
     QTimer agentAnswer;
     QString ecoute;
     QString irlMark;
+    QByteArray followedCall;
+    QTimer callWatch;
     bool notify = false;
     std::function<void(const QUrl &)> open = [](const QUrl &url) { QDesktopServices::openUrl(url); };
     QHash<uint, QString> notified;  // notification id → chat
@@ -358,6 +360,8 @@ private:
     const Message *findMessage(qint64 itemId) const;
     void applyItem(const QString &ref, const Message &m);
     void refreshNumbered();
+    QByteArray localCallId() const;
+    void checkFollowedCall();
     void handleMx(const QString &ref, const QJsonObject &chatItem, bool fresh);
     void stopIrl();
     void notifyMessage(const QString &ref, const QJsonObject &chatInfo, const Message &m);

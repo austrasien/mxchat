@@ -167,7 +167,9 @@ Backend::Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent)
     });
     connect(m_calls.get(), &Calls::changed, this, &Backend::pauseWhenFree);
     m_ecoute = QDir::homePath() + "/.local/bin/ecoute-reunion";
-    m_irlMark = QDir::homePath() + "/.local/state/ecoute-reunion/irl";
+    m_irlMark = qEnvironmentVariable("XDG_STATE_HOME", QDir::homePath() + "/.local/state") + "/ecoute-reunion/irl";
+    m_shared->callWatch.setInterval(3000);
+    connect(&m_shared->callWatch, &QTimer::timeout, this, &Backend::checkFollowedCall);
     QDBusConnection::sessionBus().connect("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
                                           "org.freedesktop.Notifications", "ActionInvoked", this,
                                           SLOT(onNotificationAction(uint, QString)));
@@ -554,6 +556,7 @@ void Backend::onConnected(int rhId, const QString &name) {
     m_answering = true;
     m_pinging = false;
     m_ping.start();
+    checkFollowedCall();
     setState("connected");
     loadChats();
 }
@@ -1274,6 +1277,25 @@ void Backend::stopIrl() {
         runEcoute({"off"});
 }
 
+// ecoute-reunion writes this id before streaming and removes it on stop.
+// The phone may consume the hub's end signal while the desktop is disconnected.
+QByteArray Backend::localCallId() const {
+    if (m_irlMark.isEmpty())
+        return {};
+    QFile file(QFileInfo(m_irlMark).dir().filePath("appel"));
+    return file.open(QIODevice::ReadOnly) ? file.readLine().trimmed() : QByteArray();
+}
+
+void Backend::checkFollowedCall() {
+    if (m_shared->followedCall.isEmpty() || localCallId() == m_shared->followedCall)
+        return;
+    m_shared->callWatch.stop();
+    m_shared->followedCall.clear();
+    m_following.clear();
+    m_irlFollowing.clear();
+    emit m_root->agentsChanged();
+}
+
 void Backend::handleMx(const QString &ref, const QJsonObject &chatItem, bool fresh) {
     const QJsonObject o = chatdata::mxEvent(chatItem);
     if (o.isEmpty() || !ref.startsWith('@') || chatItem.value("chatDir").toObject().value("type").toString() != "directRcv")
@@ -1311,6 +1333,7 @@ void Backend::handleMx(const QString &ref, const QJsonObject &chatItem, bool fre
         const bool follows = o.value("suit").toBool();
         const bool irl = o.value("irl").toBool();
         const bool answer = o.value("reponse").toBool();
+        checkFollowedCall();
         const bool wasFollowing = m_following.contains(ref);
         const QString name = m_chats.nameOf(ref);
         if (follows)
@@ -1321,6 +1344,15 @@ void Backend::handleMx(const QString &ref, const QJsonObject &chatItem, bool fre
             m_irlFollowing.insert(ref);
         else
             m_irlFollowing.remove(ref);
+
+        if (follows) {
+            m_shared->followedCall = localCallId();
+            if (!m_shared->followedCall.isEmpty())
+                m_shared->callWatch.start();
+        } else if (m_following.isEmpty()) {
+            m_shared->callWatch.stop();
+            m_shared->followedCall.clear();
+        }
 
         if (o.value("arreter").toString() == "silence") {
             stopIrl();

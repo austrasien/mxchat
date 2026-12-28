@@ -1611,6 +1611,29 @@ private slots:
         QTRY_COMPARE(opened.size(), 2);
     }
 
+    void missedCallEndWhilePhoneDisconnected() {
+        QTemporaryDir dir;
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path() + "/data");
+        backend.setEcouteCommand({}, dir.path() + "/irl");
+        const auto marker = dir.path() + "/appel";
+        QVERIFY(write(marker, "20261228-173444\n"));
+        backend.start();
+        QTRY_COMPARE(backend.state(), QString("connected"));
+        core->push(FakeCore::incomingText(4, "Chloé Durand", 7002, QStringLiteral(R"(⚙️ MX-E {"type":"ecoute","appel":true,"suit":true})")));
+        QTRY_VERIFY(backend.followingAgents().contains("@4"));
+        backend.setLocked(true);
+        backend.setLocked(false);
+        QTRY_COMPARE(backend.state(), QString("connected"));
+        QVERIFY(backend.followingAgents().contains("@4"));
+        backend.setLocked(true);
+        QVERIFY(QFile::remove(marker));
+        backend.setLocked(false);
+        QTRY_COMPARE(backend.state(), QString("connected"));
+        QVERIFY(backend.followingAgents().isEmpty());
+        QVERIFY(core->commands().filter("/_send @4").isEmpty());
+    }
+
     void agentJoinsACallInProgressWithoutStoppingIt() {
         // In a call, ecoute-reunion irl finds the call's tracks already sending: it
         // exits 0 and leaves no mark. The request says irl as in the fork, and the
