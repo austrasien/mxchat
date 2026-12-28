@@ -51,6 +51,8 @@ Popup {
                 { keys: "Enter", action: qsTr("Send") },
                 { keys: "Shift+Enter", action: qsTr("New line") },
                 { keys: "Ctrl+K", action: qsTr("Go to a chat by name") },
+                { keys: "Ctrl+N", action: qsTr("The open chat in a new window") },
+                { keys: "Ctrl+K Ctrl+Enter", action: qsTr("A chat in a new window (or Ctrl+click it)") },
                 { keys: "Alt+↓  Alt+↑", action: qsTr("Next or previous chat") },
                 { keys: "Ctrl+1 … 0", action: qsTr("Open chats I to X") },
                 { keys: "Ctrl+U", action: qsTr("Next chat with unread messages") },
@@ -81,6 +83,7 @@ Popup {
                 { keys: "Ctrl+R", action: qsTr("New connection code for the phone") },
                 { keys: "Esc", action: qsTr("Back to the message field") },
                 { keys: "F1", action: qsTr("Show or hide the shortcuts") },
+                { keys: "Ctrl+W", action: qsTr("Close the window (the last one quits)") },
                 { keys: "Ctrl+Q", action: qsTr("Quit") }
             ]
             delegate: RowLayout {

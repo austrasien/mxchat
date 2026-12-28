@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include <algorithm>
+#include <utility>
 #include <QSaveFile>
 
 #include "core.h"
@@ -63,8 +64,11 @@ void insertInOrder(QList<Message> &items, const Message &m) {
 
 }  // namespace
 
-Backend::Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent)
-    : QObject(parent), m_core(std::move(core)), m_dataDir(std::move(dataDir)) {
+Shared::Shared() = default;
+Shared::~Shared() = default;
+
+void Backend::watchChats() {
+    m_shared->views << this;
     m_switcher.setSourceModel(&m_chats);
     m_visible.setSourceModel(&m_chats);
     connect(&m_visible, &ChatFilterModel::countChanged, this, &Backend::currentChanged);
@@ -77,11 +81,59 @@ Backend::Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent)
     connect(&m_visible, &QAbstractItemModel::rowsMoved, this, &Backend::refreshNumbered);
     connect(&m_visible, &QAbstractItemModel::modelReset, this, &Backend::refreshNumbered);
     connect(&m_visible, &QAbstractItemModel::layoutChanged, this, &Backend::refreshNumbered);
+    connect(&m_chats, &QAbstractItemModel::rowsMoved, this, &Backend::currentChanged);
+    connect(&m_chats, &QAbstractItemModel::rowsInserted, this, &Backend::currentChanged);
+    connect(&m_chats, &QAbstractItemModel::modelReset, this, &Backend::currentChanged);
+    refreshNumbered();
+}
+
+Backend::Backend(Backend *root) : m_shared(root->m_shared), m_root(root) {
+    m_windowActive = m_windowOpen = false;
+    connect(root, &Backend::stateChanged, this, &Backend::stateChanged);
+    connect(root, &Backend::agentsChanged, this, &Backend::agentsChanged);
+    connect(root, &Backend::tagsChanged, this, &Backend::tagsChanged);
+    watchChats();
+}
+
+Backend *Backend::addView() { return new Backend(m_root); }
+
+QList<Backend *> Backend::viewsOf(const QString &ref) const {
+    QList<Backend *> views;
+    for (Backend *view : std::as_const(m_shared->views))
+        if (view->showing(ref))
+            views << view;
+    return views;
+}
+
+Backend *Backend::front() const {
+    if (m_shared->lastActive && m_shared->lastActive->m_windowOpen)
+        return m_shared->lastActive;
+    for (Backend *view : std::as_const(m_shared->views))
+        if (view->m_windowOpen)
+            return view;
+    return m_root;
+}
+
+void Backend::tell(const QString &text) { emit (m_windowOpen ? this : front())->notice(text); }
+
+void Backend::setWindowOpen(bool open) {
+    m_windowOpen = open;
+    if (!open)
+        setWindowActive(false);
+}
+
+void Backend::openWindow(const QString &ref) { emit windowRequested(ref.isEmpty() ? m_currentRef : ref); }
+
+Backend::Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent)
+    : QObject(parent), m_shared(std::make_shared<Shared>()), m_root(this) {
+    m_core = std::move(core);
+    m_dataDir = std::move(dataDir);
+    watchChats();
     m_calls = std::make_unique<Calls>([this](const QString &command, std::function<void(const QJsonObject &)> reply) {
         remote(command, std::move(reply));
     }, m_dataDir + "/call-page");
     m_calls->setPageSource(CallServer::jarBeside(SimplexCore::defaultLibraryPath()));
-    connect(m_calls.get(), &Calls::notice, this, &Backend::notice);
+    connect(m_calls.get(), &Calls::notice, this, [this](const QString &text) { front()->tell(text); });
     connect(m_calls.get(), &Calls::incoming, this, [this](const QString &ref, const QString &name, const QString &media) {
         if (!m_notify)
             return;
@@ -112,8 +164,8 @@ Backend::Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent)
             return;
         m_agentPending = false;
         m_waiting.remove(m_agentRef);
-        emit agentsChanged();
-        emit notice(tr("No answer from the hub"));
+        emit m_root->agentsChanged();
+        front()->tell(tr("No answer from the hub"));
     });
     // The agents seen before, so the button shows from the first look.
     QFile known(m_dataDir + "/agents");
@@ -137,14 +189,18 @@ Backend::Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent)
     m_silence.setSingleShot(true);
     connect(&m_ping, &QTimer::timeout, this, &Backend::ping);
     connect(&m_silence, &QTimer::timeout, this, [this] { setAnswering(false); });
-    connect(&m_chats, &QAbstractItemModel::rowsMoved, this, &Backend::currentChanged);
-    connect(&m_chats, &QAbstractItemModel::rowsInserted, this, &Backend::currentChanged);
-    connect(&m_chats, &QAbstractItemModel::modelReset, this, &Backend::currentChanged);
 }
 
 Backend::~Backend() {
-    stop();
-    delete m_client;
+    if (isFirst()) {
+        stop();
+        delete std::exchange(m_client, nullptr);
+        for (Backend *view : QList<Backend *>(m_shared->views))
+            if (view != this)
+                delete view;
+        m_calls.reset();
+    }
+    m_shared->views.removeOne(this);
 }
 
 QString Backend::currentName() const {
@@ -160,7 +216,7 @@ QString Backend::currentType() const {
 void Backend::setState(const QString &state, const QString &error) {
     m_state = state;
     m_error = error;
-    emit stateChanged();
+    emit m_root->stateChanged();
 }
 
 void Backend::setLoading(bool loading) {
@@ -174,6 +230,8 @@ void Backend::setWindowActive(bool active) {
     if (active == m_windowActive)
         return;
     m_windowActive = active;
+    if (active)
+        m_shared->lastActive = this;
     emit windowActiveChanged();
     // Coming back to the window reads what arrived in the open chat meanwhile.
     if (active && !m_currentRef.isEmpty()) {
@@ -393,7 +451,7 @@ void Backend::setAnswering(bool answering) {
     if (answering == m_answering)
         return;
     m_answering = answering;
-    emit stateChanged();
+    emit m_root->stateChanged();
 }
 
 // It takes its turn behind the other commands, so one that hangs shows too.
@@ -447,20 +505,22 @@ void Backend::loadChats() {
                     entries << e;
             }
             m_chats.reset(entries);
-            emit tagsChanged();
+            emit m_root->tagsChanged();
             remote(QString("/_get tags %1").arg(m_userId), [this](const QJsonObject &reply) {
                 if (m_rhId < 0)
                     return;
                 readTags(chatdata::resultOf(reply).value("userTags").toArray());
             });
-            if (m_chats.indexOf(m_currentRef) < 0 && m_chats.rowCount() > 0)
-                selectIndex(0);
-            else if (!m_currentRef.isEmpty())
-                fetchChat(m_currentRef);
+            for (Backend *view : std::as_const(m_shared->views)) {
+                if (m_chats.indexOf(view->m_currentRef) < 0 && m_chats.rowCount() > 0)
+                    view->selectIndex(0);
+                else if (!view->m_currentRef.isEmpty())
+                    view->fetchChat(view->m_currentRef);
+            }
             // The most recent chats load now, so the first switch to each is
             // already instant. Whatever the user does meanwhile goes first.
             for (int i = 0; i < qMin(kPrefetch, m_chats.rowCount()); ++i)
-                if (m_chats.at(i).ref != m_currentRef && !m_cache.contains(m_chats.at(i).ref))
+                if (viewsOf(m_chats.at(i).ref).isEmpty() && !m_cache.contains(m_chats.at(i).ref))
                     fetchChat(m_chats.at(i).ref, true);
         });
     });
@@ -483,33 +543,42 @@ void Backend::fetchChat(const QString &ref, bool later) {
             fresh.insert(m.itemId);
             items << m;
         }
+        const QList<Backend *> views = viewsOf(ref);
         if (!chatdata::errorOf(reply).isEmpty() && items.isEmpty()) {
-            if (ref == m_currentRef)
-                setLoading(false);
+            for (Backend *view : views)
+                view->setLoading(false);
             return;
         }
-        const QList<Message> before = ref == m_currentRef ? m_messages.items() : m_cache.value(ref);
-        // The older pages already read stay, as long as this one follows on from them.
-        QList<Message> older;
-        const auto joint = std::find_if(before.begin(), before.end(), [&fresh](const Message &m) { return fresh.contains(m.itemId); });
-        if (joint != before.end())
-            for (auto it = before.begin(); it != joint; ++it)
-                if (it->itemId < oldest)
-                    older << *it;
-        if (older.isEmpty())
+        // The page as it joins the lines already there; follows says whether it does.
+        const auto joined = [&](const QList<Message> &before, bool *follows) {
+            // The older pages already read stay, as long as this one follows on from them.
+            QList<Message> all;
+            const auto joint = std::find_if(before.begin(), before.end(), [&fresh](const Message &m) { return fresh.contains(m.itemId); });
+            if (joint != before.end())
+                for (auto it = before.begin(); it != joint; ++it)
+                    if (it->itemId < oldest)
+                        all << *it;
+            *follows = !all.isEmpty();
+            all += items;
+            // Messages that arrived as events while the page travelled are newer
+            // than it: keep them after it rather than lose them.
+            for (const Message &m : before)
+                if (m.itemId > newest)
+                    all << m;
+            return all;
+        };
+        bool follows = false;
+        remember(ref, joined(showing(ref) ? m_messages.items() : m_cache.value(ref), &follows));
+        if (!follows)
             m_exhausted.remove(ref);
-        items = older + items;
-        // Messages that arrived as events while the page travelled are newer
-        // than it: keep them after it rather than lose them.
-        for (const Message &m : before)
-            if (m.itemId > newest)
-                items << m;
-        remember(ref, items);
-        if (ref == m_currentRef) {
-            const bool changed = m_messages.merge(items);
-            setLoading(false);
+        for (Backend *view : views) {
+            const QList<Message> lines = joined(view->m_messages.items(), &follows);
+            if (!follows)
+                view->m_exhausted.remove(ref);
+            const bool changed = view->m_messages.merge(lines);
+            view->setLoading(false);
             if (changed)
-                emit chatRefreshed();
+                emit view->chatRefreshed();
         }
     }, later);
 }
@@ -527,8 +596,9 @@ void Backend::addMissing(const QString &ref, const Message &m) {
     if (cached != m_cache.end() && missing(*cached)) {
         insertInOrder(*cached, m);
     }
-    if (ref == m_currentRef && missing(m_messages.items()))
-        m_messages.upsert(m);
+    for (Backend *view : viewsOf(ref))
+        if (missing(view->m_messages.items()))
+            view->m_messages.upsert(m);
     const int row = m_chats.indexOf(ref);
     if (row >= 0 && m.time > m_chats.at(row).time)
         m_chats.bump(ref, m_chats.at(row), m, false);
@@ -643,12 +713,15 @@ void Backend::readTags(const QJsonArray &userTags) {
     }
     m_tags = tags;
     // A list that went away no longer filters.
-    if (m_visible.filter().startsWith("tag:") &&
-        std::none_of(m_tags.cbegin(), m_tags.cend(), [this](const QVariant &t) {
-            return "tag:" + QString::number(t.toMap().value("id").toLongLong()) == m_visible.filter();
-        }))
-        setFilter("all");
-    emit tagsChanged();
+    for (Backend *view : std::as_const(m_shared->views)) {
+        const QString filter = view->filter();
+        if (filter.startsWith("tag:") &&
+            std::none_of(m_tags.cbegin(), m_tags.cend(), [&filter](const QVariant &t) {
+                return "tag:" + QString::number(t.toMap().value("id").toLongLong()) == filter;
+            }))
+            view->setFilter("all");
+    }
+    emit m_root->tagsChanged();
 }
 
 QVariantList Backend::currentTags() const {
@@ -675,7 +748,7 @@ void Backend::setChatTag(qint64 tagId, bool on) {
     remote(QString("/_tags %1 %2").arg(ref, ids.join(',')), [this, ref](const QJsonObject &reply) {
         const QString error = chatdata::errorOf(reply);
         if (!error.isEmpty()) {
-            emit notice(tr("Not changed: %1").arg(error));
+            tell(tr("Not changed: %1").arg(error));
             return;
         }
         const QJsonObject r = chatdata::resultOf(reply);
@@ -698,7 +771,7 @@ void Backend::createTag(const QString &text) {
     remote("/_create tag " + QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)), [this, before](const QJsonObject &reply) {
         const QString error = chatdata::errorOf(reply);
         if (!error.isEmpty()) {
-            emit notice(tr("Not created: %1").arg(error));
+            tell(tr("Not created: %1").arg(error));
             return;
         }
         const QJsonArray userTags = chatdata::resultOf(reply).value("userTags").toArray();
@@ -819,7 +892,7 @@ void Backend::react(qint64 itemId, const QString &emoji) {
            [this, ref](const QJsonObject &reply) {
                const QString error = chatdata::errorOf(reply);
                if (!error.isEmpty()) {
-                   emit notice(tr("Reaction not sent: %1").arg(error));
+                   tell(tr("Reaction not sent: %1").arg(error));
                    return;
                }
                const QJsonObject r = chatdata::resultOf(reply);
@@ -840,7 +913,7 @@ void Backend::deleteMessage(qint64 itemId) {
            [this, ref, itemId](const QJsonObject &reply) {
                const QString error = chatdata::errorOf(reply);
                if (!error.isEmpty()) {
-                   emit notice(tr("Not deleted: %1").arg(error));
+                   tell(tr("Not deleted: %1").arg(error));
                    return;
                }
                // A message deleted for everyone stays as a marked line.
@@ -856,8 +929,8 @@ void Backend::deleteMessage(qint64 itemId) {
                    auto cached = m_cache.find(ref);
                    if (cached != m_cache.end())
                        cached->removeIf([itemId](const Message &m) { return m.itemId == itemId; });
-                   if (ref == m_currentRef)
-                       m_messages.remove(itemId);
+                   for (Backend *view : viewsOf(ref))
+                       view->m_messages.remove(itemId);
                }
            });
 }
@@ -873,12 +946,9 @@ void Backend::applyItem(const QString &ref, const Message &m) {
         for (Message &old : *cached)
             if (old.itemId == m.itemId)
                 old = m;
-    if (ref == m_currentRef)
-        for (const Message &old : m_messages.items())
-            if (old.itemId == m.itemId) {
-                m_messages.upsert(m);
-                break;
-            }
+    for (Backend *view : viewsOf(ref))
+        if (view->findMessage(m.itemId))
+            view->m_messages.upsert(m);
 }
 
 bool Backend::send(const QString &text) {
@@ -894,7 +964,7 @@ bool Backend::send(const QString &text) {
         remote(QString("/_update item %1 %2 live=off json %3").arg(ref).arg(id).arg(updated), [this, ref, id, body](const QJsonObject &reply) {
             const QString error = chatdata::errorOf(reply);
             if (!error.isEmpty()) {
-                emit sendFailed(ref, id, body, error);
+                emit (m_windowOpen ? this : front())->sendFailed(ref, id, body, error);
                 return;
             }
             const QJsonObject aci = chatdata::resultOf(reply).value("chatItem").toObject();
@@ -925,7 +995,8 @@ bool Backend::send(const QString &text) {
     cancelCompose();
     if (auto cached = m_cache.find(ref); cached != m_cache.end())
         cached->append(draft);
-    m_messages.upsert(draft);
+    for (Backend *view : viewsOf(ref))
+        view->m_messages.upsert(draft);
     const QString json = QString::fromUtf8(QJsonDocument(QJsonArray{composed}).toJson(QJsonDocument::Compact));
     // Private notes are created, not sent: they never leave the phone.
     const QString command = m_currentRef.startsWith('*')
@@ -936,13 +1007,14 @@ bool Backend::send(const QString &text) {
         if (!error.isEmpty()) {
             dropPending(ref, id);
             giveReplyBack(ref, quotedId);
-            emit sendFailed(ref, 0, body, error);
+            emit (m_windowOpen ? this : front())->sendFailed(ref, 0, body, error);
             return;
         }
         const QJsonArray sent = chatdata::resultOf(reply).value("chatItems").toArray();
         // In the open chat the line only changes its status; elsewhere the cache is enough.
-        if (ref == m_currentRef && !sent.isEmpty())
-            m_messages.settle(id, chatdata::messageFrom(sent.first().toObject().value("chatItem").toObject()));
+        if (!sent.isEmpty())
+            for (Backend *view : viewsOf(ref))
+                view->m_messages.settle(id, chatdata::messageFrom(sent.first().toObject().value("chatItem").toObject()));
         dropPending(ref, id);
         addItems(sent, false);
     });
@@ -961,8 +1033,8 @@ void Backend::giveReplyBack(const QString &ref, qint64 quoted) {
 void Backend::dropPending(const QString &ref, qint64 id) {
     if (auto cached = m_cache.find(ref); cached != m_cache.end())
         cached->removeIf([id](const Message &m) { return m.itemId == id; });
-    if (ref == m_currentRef)
-        m_messages.remove(id);
+    for (Backend *view : viewsOf(ref))
+        view->m_messages.remove(id);
 }
 
 void Backend::addItems(const QJsonArray &items, bool fromEvent) {
@@ -989,18 +1061,20 @@ void Backend::addItems(const QJsonArray &items, bool fromEvent) {
             if (!replaced)
                 insertInOrder(*cached, m);
         }
-        const bool open = ref == m_currentRef;
-        if (open)
-            m_messages.upsert(m);
+        bool seen = false;  // open in the window the user is in
+        for (Backend *view : viewsOf(ref)) {
+            view->m_messages.upsert(m);
+            seen = seen || view->m_windowActive;
+        }
         ChatEntry fallback;
         fallback.ref = ref;
         fallback.type = chatdata::typeOf(info);
         fallback.name = chatdata::nameOf(info);
-        const bool unread = fromEvent && !m.sent && !(open && m_windowActive);
+        const bool unread = fromEvent && !m.sent && !seen;
         m_chats.bump(ref, fallback, m, unread);
         if (unread && m.kind != "event")
             notifyMessage(ref, info, m);
-        if (fromEvent && !m.sent && open && m_windowActive)
+        if (fromEvent && !m.sent && seen)
             remote(QString("/_read chat %1").arg(ref));
     }
 }
@@ -1018,8 +1092,8 @@ void Backend::removeItem(const QJsonObject &chatInfo, const QJsonObject &chatIte
     auto cached = m_cache.find(ref);
     if (cached != m_cache.end())
         cached->removeIf([id](const Message &m) { return m.itemId == id; });
-    if (ref == m_currentRef)
-        m_messages.remove(id);
+    for (Backend *view : viewsOf(ref))
+        view->m_messages.remove(id);
 }
 
 // ---- Numbered chats --------------------------------------------------------------
@@ -1075,7 +1149,7 @@ void Backend::handleMx(const QString &ref, const QJsonObject &chatItem, bool fre
     }
     if (!fresh) {
         if (changed)
-            emit agentsChanged();
+            emit m_root->agentsChanged();
         return;
     }
     if (o.contains("occupe")) {
@@ -1103,7 +1177,7 @@ void Backend::handleMx(const QString &ref, const QJsonObject &chatItem, bool fre
 
         if (o.value("arreter").toString() == "silence") {
             stopIrl();
-            emit notice(tr("Nothing said for %Ln min: %1 stopped listening and the microphone is off", "",
+            front()->tell(tr("Nothing said for %Ln min: %1 stopped listening and the microphone is off", "",
                            o.value("minutes").toInt(10)).arg(name));
         }
         // The last agent left the meeting in the room, or it never started: the microphone stops.
@@ -1117,18 +1191,18 @@ void Backend::handleMx(const QString &ref, const QJsonObject &chatItem, bool fre
                 m_agentPending = false;
                 m_agentAnswer.stop();
             }
-            emit notice(!call && !irl ? tr("No call going on on this PC")
+            front()->tell(!call && !irl ? tr("No call going on on this PC")
                         : irl && follows ? tr("%1 listens to your meeting").arg(name)
                         : irl ? tr("%1 no longer listens to your meeting").arg(name)
                         : follows ? tr("%1 follows your call").arg(name)
                         : tr("%1 no longer follows your call").arg(name));
         } else if (wasFollowing && !follows && call) {
-            emit notice(tr("%1 no longer follows your call").arg(name));
+            front()->tell(tr("%1 no longer follows your call").arg(name));
         }
         changed = true;
     }
     if (changed)
-        emit agentsChanged();
+        emit m_root->agentsChanged();
 }
 
 void Backend::sendMx(const QString &ref, const QJsonObject &payload) {
@@ -1143,8 +1217,8 @@ void Backend::sendMx(const QString &ref, const QJsonObject &payload) {
                 m_agentPending = false;
                 m_agentAnswer.stop();
             }
-            emit agentsChanged();
-            emit notice(tr("Not sent: try again"));
+            emit m_root->agentsChanged();
+            tell(tr("Not sent: try again"));
             if (m_irlWaiting.remove(ref) && m_irlFollowing.isEmpty())
                 stopIrl();
             return;
@@ -1198,7 +1272,7 @@ void Backend::toggleAgentCall() {
     m_agentRef = ref;
     m_waiting.insert(ref);
     m_agentAnswer.start();
-    emit agentsChanged();
+    emit m_root->agentsChanged();
     auto send = [this, ref, join](bool irl) {
         if (irl)
             m_irlWaiting.insert(ref);
@@ -1247,13 +1321,17 @@ void Backend::setFilePicker(FilePicker *picker) {
     m_picker = picker;
     if (!picker)
         return;
-    connect(picker, &FilePicker::openSelected, this, [this](const QUrl &url) { sendFiles({url.toString()}); });
-    connect(picker, &FilePicker::failed, this, &Backend::notice);
+    connect(picker, &FilePicker::openSelected, this, [this](const QUrl &url) {
+        (m_shared->pickerView ? m_shared->pickerView : this)->sendFiles({url.toString()});
+    });
+    connect(picker, &FilePicker::failed, this, [this](const QString &text) { front()->tell(text); });
 }
 
 void Backend::chooseFiles() {
-    if (m_picker && m_rhId >= 0 && !m_currentRef.isEmpty())
+    if (m_picker && m_rhId >= 0 && !m_currentRef.isEmpty()) {
+        m_shared->pickerView = this;
         m_picker->openFiles();
+    }
 }
 
 void Backend::sendFiles(const QStringList &paths) {
@@ -1265,7 +1343,7 @@ void Backend::sendFiles(const QStringList &paths) {
     for (const QString &p : paths) {
         const QString path = p.startsWith("file:") ? QUrl(p).toLocalFile() : p;
         if (!QFileInfo(path).isFile()) {
-            emit notice(tr("Not a file: %1").arg(path));
+            tell(tr("Not a file: %1").arg(path));
             continue;
         }
         if (m_replyId)
@@ -1276,7 +1354,7 @@ void Backend::sendFiles(const QStringList &paths) {
                            const QString error = chatdata::errorOf(reply);
                            if (!error.isEmpty()) {
                                giveReplyBack(ref, quoted);
-                               emit notice(tr("Not sent: %1").arg(error));
+                               tell(tr("Not sent: %1").arg(error));
                                return;
                            }
                            sendStoredFile(ref, path, chatdata::resultOf(reply).value("remoteFileSource").toObject(), quoted);
@@ -1316,7 +1394,7 @@ void Backend::sendStoredFile(const QString &ref, const QString &localPath, const
         const QString error = chatdata::errorOf(reply);
         if (!error.isEmpty()) {
             giveReplyBack(ref, quoted);
-            emit notice(tr("Not sent: %1").arg(error));
+            tell(tr("Not sent: %1").arg(error));
             return;
         }
         addItems(chatdata::resultOf(reply).value("chatItems").toArray(), false);
@@ -1368,7 +1446,7 @@ void Backend::fetchRemoteFile(const Message &m, bool open) {
                    [this, local, open](const QJsonObject &reply) {
                        const QString error = chatdata::errorOf(reply);
                        if (!error.isEmpty()) {
-                           emit notice(tr("The file could not come from the phone: %1").arg(error));
+                           tell(tr("The file could not come from the phone: %1").arg(error));
                            return;
                        }
                        if (open && QFileInfo::exists(local))
@@ -1392,15 +1470,15 @@ void Backend::openFile(qint64 itemId) {
         remote(QString("/freceive %1 approved_relays=on encrypt=off").arg(m.fileId), [this](const QJsonObject &reply) {
             const QString error = chatdata::errorOf(reply);
             if (!error.isEmpty())
-                emit notice(tr("The file could not be received: %1").arg(error));
+                tell(tr("The file could not be received: %1").arg(error));
             else
-                emit notice(tr("Receiving the file…"));
+                tell(tr("Receiving the file…"));
         });
         return;
     }
     if (m.fileState == "receiving") {
         m_openWhenReceived.insert(itemId);
-        emit notice(tr("Receiving the file…"));
+        tell(tr("Receiving the file…"));
         return;
     }
     fetchRemoteFile(m, true);
@@ -1419,8 +1497,14 @@ void Backend::onNotificationAction(uint id, const QString &action) {
     }
     if (ref.isEmpty() || (action != "default" && action != "accept"))
         return;
-    selectRef(ref);
-    emit raiseRequested();
+    // The window that already shows the chat, else the last one used.
+    Backend *view = front();
+    if (!view->showing(ref))
+        for (Backend *other : viewsOf(ref))
+            if (other->m_windowOpen)
+                view = other;
+    view->selectRef(ref);
+    emit view->raiseRequested();
 }
 
 // ---- Calls ------------------------------------------------------------------------------
@@ -1453,7 +1537,7 @@ void Backend::setChatSettings(const QJsonObject &settings) {
            [this, ref, settings](const QJsonObject &reply) {
                const QString error = chatdata::errorOf(reply);
                if (!error.isEmpty()) {
-                   emit notice(tr("Not changed: %1").arg(error));
+                   tell(tr("Not changed: %1").arg(error));
                    return;
                }
                m_chats.setSettings(ref, settings);
@@ -1526,7 +1610,7 @@ void Backend::jumpTo(qint64 itemId) {
     }
     if (m_exhausted.contains(m_currentRef) || ++m_jumpPages > 30) {
         m_jumpTo = 0;
-        emit notice(tr("That message is too far back to show"));
+        tell(tr("That message is too far back to show"));
         return;
     }
     loadOlder();
@@ -1539,7 +1623,7 @@ void Backend::forward(qint64 itemId, const QString &toRef) {
     const QString name = m_chats.nameOf(toRef);
     remote(QString("/_forward %1 %2 %3 ttl=default").arg(toRef, from).arg(itemId), [this, name](const QJsonObject &reply) {
         const QString error = chatdata::errorOf(reply);
-        emit notice(error.isEmpty() ? tr("Forwarded to %1").arg(name) : tr("Not forwarded: %1").arg(error));
+        tell(error.isEmpty() ? tr("Forwarded to %1").arg(name) : tr("Not forwarded: %1").arg(error));
     });
 }
 
@@ -1586,11 +1670,11 @@ void Backend::markUnread() {
     remote(QString("/_unread chat %1 on").arg(ref), [this, ref](const QJsonObject &reply) {
         const QString error = chatdata::errorOf(reply);
         if (!error.isEmpty()) {
-            emit notice(tr("Not changed: %1").arg(error));
+            tell(tr("Not changed: %1").arg(error));
             return;
         }
         m_chats.setUnread(ref, 1);
-        emit notice(tr("Marked unread"));
+        tell(tr("Marked unread"));
     });
 }
 
@@ -1600,7 +1684,7 @@ void Backend::remember(const QString &ref, const QList<Message> &items) {
     m_cacheOrder << ref;
     while (m_cacheOrder.size() > 30) {
         const QString old = m_cacheOrder.takeFirst();
-        if (old != m_currentRef)
+        if (viewsOf(old).isEmpty())
             m_cache.remove(old);
     }
 }

@@ -33,6 +33,7 @@
 #include "qrcode.h"
 #include "theme.h"
 #include "translator.h"
+#include "windows.h"
 
 namespace {
 
@@ -570,6 +571,168 @@ private slots:
         QVERIFY(timer.elapsed() < 6000);
         QVERIFY(CoreClient::leftBehind());
         core->hold(false);
+    }
+
+    void windowsShareOneSession() {
+        QTemporaryDir dir;
+        auto core = std::make_shared<FakeCore>();
+        Backend first(core, dir.path());
+        first.start();
+        QTRY_COMPARE(first.messageList().rowCount(), 5);
+        Backend *second = first.addView();
+        second->setWindowOpen(true);
+        QCOMPARE(second->state(), QString("connected"));
+        second->selectRef("@3");
+        QTRY_COMPARE(second->messageList().rowCount(), 2);
+        QCOMPARE(first.currentRef(), QString("@1"));
+        QCOMPARE(core->commands().filter("/start remote host").size(), 1);
+
+        // Read where the user is: a message for the other window's chat waits there.
+        first.setWindowActive(true);
+        core->push(FakeCore::incomingText(3, "Bruno Keller", 9001, "Tu es là ?"));
+        QTRY_COMPARE(second->messageList().rowCount(), 3);
+        QCOMPARE(first.messageList().rowCount(), 5);
+        QCOMPARE(first.chatList().at(0).unread, 1);
+        first.setWindowActive(false);
+        second->setWindowActive(true);
+        QTRY_COMPARE(first.chatList().at(0).unread, 0);
+
+        // The same chat in both: what one sends, the other shows, once.
+        second->selectRef("@1");
+        QTRY_COMPARE(second->messageList().rowCount(), 5);
+        QVERIFY(first.send("des deux côtés"));
+        QCOMPARE(second->messageList().items().last().text, QString("des deux côtés"));
+        QTRY_VERIFY(!isPending(second->messageList().items().last().itemId));
+        QTRY_VERIFY(!isPending(first.messageList().items().last().itemId));
+        QTest::qWait(200);
+        QCOMPARE(first.messageList().rowCount(), 6);
+        QCOMPARE(second->messageList().rowCount(), 6);
+        // Each reads back its older pages, answers and filters on its own.
+        first.loadOlder();
+        QTRY_COMPARE(first.messageList().rowCount(), 8);
+        QCOMPARE(second->messageList().rowCount(), 6);
+        second->loadOlder();
+        QTRY_COMPARE(second->messageList().rowCount(), 8);
+        first.replyTo(first.messageList().items().first().itemId);
+        QCOMPARE(second->replyId(), 0);
+        first.cancelCompose();
+        second->setFilter("group");
+        QCOMPARE(first.filter(), QString("all"));
+
+        // Closed with a message on its way: the refusal shows in the window left.
+        QSignalSpy here(&first, &Backend::sendFailed), gone(second, &Backend::sendFailed);
+        core->hold(true, "/_send");
+        core->refuse("/_send");
+        QVERIFY(second->send("perdu"));
+        second->setWindowOpen(false);
+        core->hold(false);
+        QTRY_COMPARE(here.count(), 1);
+        QCOMPARE(gone.count(), 0);
+        QCOMPARE(here.first().at(2).toString(), QString("perdu"));
+    }
+
+    void aSecondWindowOpensAndCloses() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Fonts fonts(dir.path(), "/bin/false");
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path() + "/data");
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fonts", &fonts);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *one = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(one));
+        one->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(one));
+        Windows windows(&engine, &backend, one);
+        backend.start();
+        QTRY_COMPARE(backend.messageList().rowCount(), 5);
+        const auto shown = [] {
+            QList<QQuickWindow *> list;
+            for (QWindow *w : QGuiApplication::topLevelWindows())
+                if (auto *quick = qobject_cast<QQuickWindow *>(w); quick && quick->isVisible() && quick->title().contains("Messages X"))
+                    list << quick;
+            return list;
+        };
+        QCOMPARE(shown().size(), 1);
+
+        // Ctrl+K, a name, Ctrl+Enter: a window for that chat, the first one unmoved.
+        auto *switcher = one->findChild<QObject *>("switcher");
+        QTest::keyClick(one, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(switcher->property("opened").toBool());
+        typeText(one, "brun");
+        QTest::keyClick(one, Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(shown().size(), 2);
+        QQuickWindow *two = shown().at(0) == one ? shown().at(1) : shown().at(0);
+        QTRY_COMPARE(two->title(), QString("Bruno Keller — Messages X"));
+        QCOMPARE(one->title(), QString("Alice Martin — Messages X"));
+        QVERIFY(QTest::qWaitForWindowActive(two));
+        QCOMPARE(item(two->contentItem(), "sidebar")->width(), 64.0);
+        QVERIFY(item(one->contentItem(), "sidebar")->width() > 200);
+        auto *input = item(two->contentItem(), "input");
+        QTRY_VERIFY(input->hasActiveFocus());
+        typeText(two, "Bonjour");
+        QTest::keyClick(two, Qt::Key_Return);
+        QTRY_VERIFY(!core->commands().filter("/_send @3").isEmpty());
+        // Unfolding it leaves the first window's list, and what is remembered, alone.
+        QTest::keyClick(two, Qt::Key_B, Qt::ControlModifier);
+        QTRY_VERIFY(item(two->contentItem(), "sidebar")->width() > 200);
+
+        // Closed and asked for again, it comes back with what was typed.
+        typeText(two, "brouillon");
+        QTest::keyClick(two, Qt::Key_W, Qt::ControlModifier);
+        QTRY_COMPARE(shown().size(), 1);
+        QVERIFY(one->isVisible());
+        backend.openWindow("@3");
+        QTRY_COMPARE(shown().size(), 2);
+        QVERIFY(two->isVisible());
+        QCOMPARE(input->property("text").toString(), QString("brouillon"));
+
+        // Ctrl+click in the list, and Ctrl+N, open others.
+        one->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(one));
+        QTRY_VERIFY(!switcher->property("visible").toBool());
+        auto *list = item(one->contentItem(), "chatList");
+        const QPoint second = list->mapToScene(QPointF(list->width() / 2, 0)).toPoint() + QPoint(0, 75);
+        QTest::mouseClick(one, Qt::LeftButton, Qt::ControlModifier, second);
+        QTRY_COMPARE(shown().size(), 3);
+        QCOMPARE(backend.currentRef(), QString("@1"));
+        one->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(one));
+        QTest::keyClick(one, Qt::Key_N, Qt::ControlModifier);
+        QTRY_COMPARE(shown().size(), 4);
+
+        // The first window closes and the others go on.
+        one->close();
+        QTRY_COMPARE(shown().size(), 3);
+        core->push(FakeCore::incomingText(3, "Bruno Keller", 9001, "Toujours là"));
+        QTRY_VERIFY(!item(two->contentItem(), "messages")->property("count").isNull());
+        QTRY_COMPARE(backend.chatList().at(0).preview, QString("Toujours là"));
+
+        // The app started again gets its window from this one.
+        const QString path = dir.path() + "/s";
+        QVERIFY(!Windows::askRunning(path));
+        QVERIFY(windows.listen(path));
+        bool answered = false;
+        QThread *other = QThread::create([&] { answered = Windows::askRunning(path); });
+        other->start();
+        QTRY_COMPARE(shown().size(), 4);
+        QVERIFY(other->wait(3000));
+        QVERIFY(answered);
+        delete other;
+        QCOMPARE(warnings, QStringList());
+        QCOMPARE(core->commands().filter("/start remote host").size(), 1);
     }
 
     void aPhoneThatStopsAnsweringShows() {

@@ -23,7 +23,66 @@ class FilePicker;
 class Calls;
 class QProcess;
 
-// The app's state: the session with the phone, the chats, and the open one.
+class Backend;
+
+// What every window has in common: the one session with the phone, the chats and
+// their cached messages, the agents, the call.
+struct Shared {
+    Shared();
+    ~Shared();
+
+    QList<Backend *> views;      // the first window's comes first
+    Backend *lastActive = nullptr;
+    Backend *pickerView = nullptr;  // the view that asked for files
+
+    std::shared_ptr<Core> core;
+    CoreClient *client = nullptr;
+    QString dataDir;
+    std::unique_ptr<QLockFile> lock;
+    QString state = "starting";
+    QString error;
+    QString invitation;
+    QString sessionCode;
+    QString hostName;
+    int knownHost = -1;
+    int rhId = -1;
+    qint64 userId = -1;
+    bool hostStarted = false;
+    bool stopped = false;
+    ChatListModel chats;
+    qint64 nextPending = kPendingBase;
+    QHash<QString, qint64> repliesBack;  // given back to a chat that was not open
+    QVariantList tags;
+    std::unique_ptr<Calls> calls;
+    QSet<QString> agents;
+    QSet<QString> busy;
+    QSet<QString> following;
+    bool agentPending = false;
+    QSet<QString> waiting;       // agents asked by a click, for the answer's notice
+    QSet<QString> irlWaiting;    // asked with the room's microphone started for them
+    QSet<QString> irlFollowing;  // following the meeting in the room
+    QString agentRef;
+    QTimer agentAnswer;
+    QString ecoute;
+    QString irlMark;
+    bool notify = false;
+    std::function<void(const QUrl &)> open = [](const QUrl &url) { QDesktopServices::openUrl(url); };
+    QHash<uint, QString> notified;  // notification id → chat
+    FilePicker *picker = nullptr;
+    QString storePath;
+    QSet<qint64> openWhenReceived;
+    QHash<QString, QList<Message>> cache;
+    QStringList cacheOrder;  // least recently kept first
+    QTimer reconnect;
+    QTimer ping;
+    QTimer silence;
+    bool pinging = false;
+    bool answering = true;
+};
+
+// The app's state as one window sees it: the session with the phone and the
+// chats, shared by all the windows, and the chat this one has open. The first
+// one made runs the session; addView makes the others.
 // Every chat once opened stays cached, so switching back to it shows its
 // messages at once while a fresh copy loads behind them.
 class Backend : public QObject {
@@ -78,6 +137,8 @@ class Backend : public QObject {
     // The open chat's row in the left pane (after the filter).
     Q_PROPERTY(int currentIndex READ currentIndex NOTIFY currentChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
+    // The app's first window; only it remembers the folded list.
+    Q_PROPERTY(bool firstWindow READ isFirst CONSTANT)
     Q_PROPERTY(bool windowActive READ windowActive WRITE setWindowActive NOTIFY windowActiveChanged)
 
 public:
@@ -85,6 +146,19 @@ public:
     // phone, never the SimpleX desktop app's data.
     Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent = nullptr);
     ~Backend() override;
+
+    // Another window's view of the same session. It lives as long as this one:
+    // a closed window's view waits for the next window, so that what it asked
+    // of the phone still has where to land.
+    Backend *addView();
+    bool isFirst() const { return m_root == this; }
+    // Whether its window is on screen.
+    bool windowOpen() const { return m_windowOpen; }
+    void setWindowOpen(bool open);
+    // Asks for a window of its own for a chat (the open one by default).
+    Q_INVOKABLE void openWindow(const QString &ref = {});
+    // The same, for the window the user was in last (the app started again).
+    void openWindowFromFront() { front()->openWindow(); }
 
     QString state() const { return m_state; }
     QString errorText() const { return m_error; }
@@ -227,6 +301,7 @@ signals:
     void numberedChanged();
     // A notification was clicked: the window comes forward on its chat.
     void raiseRequested();
+    void windowRequested(const QString &ref);
     void agentsChanged();
     void tagsChanged();
     void searchChanged();
@@ -238,6 +313,8 @@ private slots:
     void onNotificationAction(uint id, const QString &action);
 
 private:
+    explicit Backend(Backend *root);
+
     void setState(const QString &state, const QString &error = {});
     void startHost(const QJsonObject &hostList);
     void onEvent(const QJsonObject &event);
@@ -273,21 +350,69 @@ private:
     QString localFilePath(const Message &m) const;
     void fetchRemoteFile(const Message &m, bool open);
 
-    std::shared_ptr<Core> m_core;
-    CoreClient *m_client = nullptr;
-    QString m_dataDir;
-    std::unique_ptr<QLockFile> m_lock;
-    QString m_state = "starting";
-    QString m_error;
-    QString m_invitation;
-    QString m_sessionCode;
-    QString m_hostName;
-    int m_knownHost = -1;
-    int m_rhId = -1;
-    qint64 m_userId = -1;
-    bool m_hostStarted = false;
-    bool m_stopped = false;
-    ChatListModel m_chats;
+    bool showing(const QString &ref) const { return m_currentRef == ref; }
+    // The windows' views, this one included, that have ref open.
+    QList<Backend *> viewsOf(const QString &ref) const;
+    // The view of the window the user is in, or was in last.
+    Backend *front() const;
+    // Says something in this view's window, or in another once it is closed.
+    void tell(const QString &text);
+    void watchChats();
+    void setChatSettings(const QJsonObject &settings);
+    void readTags(const QJsonArray &userTags);
+    // Keeps a chat's lines for when it is opened again; past 30 chats, the one kept longest ago goes.
+    void remember(const QString &ref, const QList<Message> &items);
+
+    // One for all the windows' views; the names below are its members.
+    std::shared_ptr<Shared> m_shared;
+    Backend *m_root;
+
+    std::shared_ptr<Core> &m_core = m_shared->core;
+    CoreClient *&m_client = m_shared->client;
+    QString &m_dataDir = m_shared->dataDir;
+    std::unique_ptr<QLockFile> &m_lock = m_shared->lock;
+    QString &m_state = m_shared->state;
+    QString &m_error = m_shared->error;
+    QString &m_invitation = m_shared->invitation;
+    QString &m_sessionCode = m_shared->sessionCode;
+    QString &m_hostName = m_shared->hostName;
+    int &m_knownHost = m_shared->knownHost;
+    int &m_rhId = m_shared->rhId;
+    qint64 &m_userId = m_shared->userId;
+    bool &m_hostStarted = m_shared->hostStarted;
+    bool &m_stopped = m_shared->stopped;
+    ChatListModel &m_chats = m_shared->chats;
+    qint64 &m_nextPending = m_shared->nextPending;
+    QHash<QString, qint64> &m_repliesBack = m_shared->repliesBack;
+    QVariantList &m_tags = m_shared->tags;
+    std::unique_ptr<Calls> &m_calls = m_shared->calls;
+    QSet<QString> &m_agents = m_shared->agents;
+    QSet<QString> &m_busy = m_shared->busy;
+    QSet<QString> &m_following = m_shared->following;
+    bool &m_agentPending = m_shared->agentPending;
+    QSet<QString> &m_waiting = m_shared->waiting;
+    QSet<QString> &m_irlWaiting = m_shared->irlWaiting;
+    QSet<QString> &m_irlFollowing = m_shared->irlFollowing;
+    QString &m_agentRef = m_shared->agentRef;
+    QTimer &m_agentAnswer = m_shared->agentAnswer;
+    QString &m_ecoute = m_shared->ecoute;
+    QString &m_irlMark = m_shared->irlMark;
+    bool &m_notify = m_shared->notify;
+    std::function<void(const QUrl &)> &m_open = m_shared->open;
+    QHash<uint, QString> &m_notified = m_shared->notified;
+    FilePicker *&m_picker = m_shared->picker;
+    QString &m_storePath = m_shared->storePath;
+    QSet<qint64> &m_openWhenReceived = m_shared->openWhenReceived;
+    QHash<QString, QList<Message>> &m_cache = m_shared->cache;
+    QStringList &m_cacheOrder = m_shared->cacheOrder;
+    QTimer &m_reconnect = m_shared->reconnect;
+    QTimer &m_ping = m_shared->ping;
+    QTimer &m_silence = m_shared->silence;
+    bool &m_pinging = m_shared->pinging;
+    bool &m_answering = m_shared->answering;
+
+    // This window's own.
+    bool m_windowOpen = true;
     MessageModel m_messages;
     SwitcherModel m_switcher;
     ChatFilterModel m_visible;
@@ -297,46 +422,14 @@ private:
     QString m_replyText;
     QString m_replyAuthor;
     qint64 m_editId = 0;
-    qint64 m_nextPending = kPendingBase;
-    QHash<QString, qint64> m_repliesBack;  // given back to a chat that was not open
     QStringList m_numbered;
-    QVariantList m_tags;
-    std::unique_ptr<Calls> m_calls;
     QVariantList m_searchResults;
     QVariantList m_members;
     QHash<QString, int> m_unreadOnOpen;  // unread count of a chat when it was opened
     QString m_searchQuery;
     qint64 m_jumpTo = 0;
     int m_jumpPages = 0;
-    void setChatSettings(const QJsonObject &settings);
-    void readTags(const QJsonArray &userTags);
-    QSet<QString> m_agents;
-    QSet<QString> m_busy;
-    QSet<QString> m_following;
-    bool m_agentPending = false;
-    QSet<QString> m_waiting;      // agents asked by a click, for the answer's notice
-    QSet<QString> m_irlWaiting;   // asked with the room's microphone started for them
-    QSet<QString> m_irlFollowing; // following the meeting in the room
-    QString m_agentRef;
-    QTimer m_agentAnswer;
-    QString m_ecoute;
-    QString m_irlMark;
-    bool m_notify = false;
-    std::function<void(const QUrl &)> m_open = [](const QUrl &url) { QDesktopServices::openUrl(url); };
-    QHash<uint, QString> m_notified; // notification id → chat
-    FilePicker *m_picker = nullptr;
-    QString m_storePath;
-    QSet<qint64> m_openWhenReceived;
-    QHash<QString, QList<Message>> m_cache;
-    QStringList m_cacheOrder;  // least recently kept first
-    // Keeps a chat's lines for when it is opened again; past 30 chats, the one kept longest ago goes.
-    void remember(const QString &ref, const QList<Message> &items);
     QString m_currentRef;
     bool m_loading = false;
     bool m_windowActive = true;
-    QTimer m_reconnect;
-    QTimer m_ping;
-    QTimer m_silence;
-    bool m_pinging = false;
-    bool m_answering = true;
 };

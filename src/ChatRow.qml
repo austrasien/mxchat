@@ -23,6 +23,8 @@ Item {
     property bool current: false
     property bool folded: false
     signal picked()
+    // Middle click or Ctrl+click: in a window of its own.
+    signal pickedApart()
 
     readonly property int number: backend.numbered.indexOf(row.ref) + 1
     readonly property string roman: ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"][row.number] || ""
@@ -195,5 +197,7 @@ Item {
     }
 
     HoverHandler { id: hover }
-    TapHandler { onTapped: row.picked() }
+    TapHandler { acceptedModifiers: Qt.NoModifier; onTapped: row.picked() }
+    TapHandler { acceptedModifiers: Qt.ControlModifier; onTapped: row.pickedApart() }
+    TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: row.pickedApart() }
 }

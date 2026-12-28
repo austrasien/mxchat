@@ -4,7 +4,8 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // Ctrl+K: type a few letters of a name, Enter opens the best match. Opened with
-// a message to forward, Enter sends it there instead.
+// a message to forward, Enter sends it there instead. Ctrl+Enter opens the chat
+// in a window of its own.
 Popup {
     id: popup
     modal: true
@@ -37,10 +38,12 @@ Popup {
     }
     onClosed: { forwardId = 0; composer.focusInput() }
 
-    function pick(row) {
+    function pick(row, apart) {
         const ref = backend.switcher.refAt(row)
         if (ref !== "" && forwardId)
             backend.forward(forwardId, ref)
+        else if (ref !== "" && apart)
+            backend.openWindow(ref)
         else if (ref !== "")
             backend.selectRef(ref)
         popup.close()
@@ -73,8 +76,8 @@ Popup {
                 Keys.onUpPressed: results.decrementCurrentIndex()
                 Keys.onTabPressed: results.incrementCurrentIndex()
                 Keys.onBacktabPressed: results.decrementCurrentIndex()
-                Keys.onReturnPressed: popup.pick(results.currentIndex)
-                Keys.onEnterPressed: popup.pick(results.currentIndex)
+                Keys.onReturnPressed: (event) => popup.pick(results.currentIndex, event.modifiers & Qt.ControlModifier)
+                Keys.onEnterPressed: (event) => popup.pick(results.currentIndex, event.modifiers & Qt.ControlModifier)
                 Keys.onEscapePressed: popup.close()
             }
         }

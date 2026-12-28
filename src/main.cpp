@@ -25,6 +25,7 @@
 #include "qrcode.h"
 #include "theme.h"
 #include "translator.h"
+#include "windows.h"
 
 static int run(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
@@ -50,6 +51,11 @@ static int run(int argc, char *argv[]) {
     // `omarchy agent look app` and MXCHAT_FAKE=1 get made-up chats, so a look
     // never takes over the phone's one desktop session or shows real messages.
     const bool fake = qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT") || qEnvironmentVariableIsSet("MXCHAT_FAKE");
+    // Started again, the app opens a window in the one that runs, which holds the
+    // phone's one session.
+    const QString socket = Windows::socketPath();
+    if (!fake && Windows::askRunning(socket))
+        return 0;
     std::shared_ptr<Core> core;
     QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (fake) {
@@ -83,7 +89,10 @@ static int run(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+    Windows windows(&engine, &backend, qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()));
     backend.start();
+    if (!fake && backend.state() != "error")
+        windows.listen(socket);
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,

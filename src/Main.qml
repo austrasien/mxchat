@@ -61,6 +61,13 @@ ApplicationWindow {
         category: "window"
         property bool folded: false
     }
+    // A window opened for one chat starts with its list folded.
+    property bool folded: backend.firstWindow ? prefs.folded : true
+    function fold() {
+        win.folded = !win.folded
+        if (backend.firstWindow)
+            prefs.folded = win.folded
+    }
 
     onActiveChanged: {
         backend.windowActive = active
@@ -189,7 +196,7 @@ ApplicationWindow {
     // The open favourite moves up or down among the favourites, and its number with it.
     Shortcut { sequence: "Alt+Shift+Up"; enabled: backend.currentFavorite; onActivated: backend.moveFavorite(backend.currentRef, -1) }
     Shortcut { sequence: "Alt+Shift+Down"; enabled: backend.currentFavorite; onActivated: backend.moveFavorite(backend.currentRef, 1) }
-    Shortcut { sequence: "Ctrl+B"; onActivated: prefs.folded = !prefs.folded }
+    Shortcut { sequence: "Ctrl+B"; onActivated: win.fold() }
     Shortcut { sequence: "Ctrl+G"; onActivated: backend.cycleFilter() }
     // Calls, to contacts only: Ctrl+T calls (or answers), Ctrl+D hangs up (or declines).
     readonly property var call: backend.call
@@ -210,7 +217,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+End"; enabled: !win.overlayOpen; onActivated: messages.toEnd() }
     Shortcut { sequence: "Ctrl+R"; enabled: !win.connected || !backend.answering; onActivated: backend.reconnect() }
     Shortcut { sequences: ["F1", "Ctrl+?", "Ctrl+/"]; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequences: ["Ctrl+Q", "Ctrl+W"]; onActivated: Qt.quit() }
+    // The open chat in a window of its own; closing the last window quits.
+    Shortcut { sequence: "Ctrl+N"; enabled: win.connected; onActivated: backend.openWindow() }
+    Shortcut { sequence: "Ctrl+W"; onActivated: win.close() }
+    Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
     // Ctrl+1 … Ctrl+0 open chats I … X, as in MessagesX.
     Instantiator {
         model: 10
@@ -257,7 +267,7 @@ ApplicationWindow {
                 Rectangle {
                     id: sidebar
                     objectName: "sidebar"
-                    Layout.preferredWidth: prefs.folded ? 64 : Math.max(260, Math.min(360, win.width * 0.28))
+                    Layout.preferredWidth: win.folded ? 64 : Math.max(260, Math.min(360, win.width * 0.28))
                     Layout.fillHeight: true
                     color: win.panel
 
@@ -271,24 +281,24 @@ ApplicationWindow {
                             Layout.bottomMargin: 8
                             spacing: 8
                             Label {
-                                text: prefs.folded ? "»" : "«"
+                                text: win.folded ? "»" : "«"
                                 color: theme.accent
                                 font.bold: true
                                 HoverHandler { cursorShape: Qt.PointingHandCursor }
-                                TapHandler { onTapped: prefs.folded = !prefs.folded }
+                                TapHandler { onTapped: win.fold() }
                                 ToolTip.visible: foldHover.hovered
                                 ToolTip.text: qsTr("Fold or unfold the list (Ctrl+B)")
                                 HoverHandler { id: foldHover }
                             }
                             Label {
-                                visible: !prefs.folded
+                                visible: !win.folded
                                 Layout.fillWidth: true
                                 text: "Messages X"
                                 font.bold: true
                                 color: theme.colors.bright_foreground || theme.foreground
                             }
                             Label {
-                                visible: !prefs.folded && backend.chats.unreadTotal > 0
+                                visible: !win.folded && backend.chats.unreadTotal > 0
                                 text: qsTr("%Ln unread", "", backend.chats.unreadTotal)
                                 color: theme.accent
                                 font.pixelSize: Math.max(9, win.font.pixelSize - 2)
@@ -297,7 +307,7 @@ ApplicationWindow {
 
                         // The filters: all, contacts, groups, unread, then the lists (Ctrl+G).
                         Flow {
-                            visible: !prefs.folded
+                            visible: !win.folded
                             Layout.fillWidth: true
                             Layout.leftMargin: 12
                             Layout.rightMargin: 12
@@ -350,16 +360,17 @@ ApplicationWindow {
                             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                             delegate: ChatRow {
                                 width: chatList.width
-                                folded: prefs.folded
+                                folded: win.folded
                                 current: ref === backend.currentRef
                                 onPicked: { backend.selectRef(ref); composer.focusInput() }
+                                onPickedApart: backend.openWindow(ref)
                             }
                         }
 
                         Label {
                             Layout.fillWidth: true
                             Layout.margins: 16
-                            visible: chatList.count === 0 && !prefs.folded
+                            visible: chatList.count === 0 && !win.folded
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.Wrap
                             color: win.dim
@@ -773,7 +784,7 @@ ApplicationWindow {
         const ctrl = event.modifiers & Qt.ControlModifier
         if (ctrl && (event.key === Qt.Key_K || event.key === Qt.Key_P)) { switcher.open(); return true }
         if (ctrl && event.key === Qt.Key_U) { backend.nextUnread(); return true }
-        if (ctrl && event.key === Qt.Key_B) { prefs.folded = !prefs.folded; return true }
+        if (ctrl && event.key === Qt.Key_B) { win.fold(); return true }
         // The field would read Ctrl+D as "delete": in a call it hangs up.
         if (ctrl && !(event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_D && win.call.state !== "") { win.call.end(); return true }
         if (ctrl && event.key === Qt.Key_End) { messages.toEnd(); return true }

@@ -15,8 +15,16 @@ It follows the Omarchy theme, font size and language live.
 On first start the window shows a QR code. On the phone, open *Use from desktop* and scan it. After
 that the phone reconnects from the same screen. Ctrl+R makes a new code.
 
-Only one Messages X window opens per database. Never run it alongside another SimpleX desktop app
+Never run it alongside another SimpleX desktop app
 that uses the same phone link.
+
+## Several windows
+
+The app can show a chat per window, for one on each workspace: Ctrl+N gives the open chat a window of
+its own, Ctrl+Enter in Ctrl+K or Ctrl+click in the list does it for any other, and starting the app
+again opens one on the workspace you are on. All of them share one session with the phone. Such a
+window starts with its list folded (Ctrl+B unfolds it). Its title is the chat's name, for window rules.
+Closing the last window quits.
 
 ## Shortcuts
 
@@ -24,6 +32,8 @@ that uses the same phone link.
 | --- | --- |
 | Enter / Shift+Enter | Send / new line |
 | Ctrl+K | Go to a chat by name |
+| Ctrl+N | The open chat in a new window |
+| Ctrl+Enter in Ctrl+K, Ctrl+click | A chat in a new window |
 | Alt+↓ / Alt+↑ (Ctrl+Tab) | Next / previous chat |
 | Ctrl+1 … Ctrl+0 | Open chats I … X |
 | Ctrl+U | Next chat with unread messages |
@@ -51,6 +61,7 @@ that uses the same phone link.
 | Ctrl+J | An agent joins or leaves your call (agents only) |
 | PgUp / PgDn, Ctrl+End | Scroll, back to the newest message |
 | F1 | All shortcuts |
+| Ctrl+W | Close the window |
 | Ctrl+Q | Quit |
 
 With the mouse, you can click chats and filters, right-click a message for its menu, select text,
