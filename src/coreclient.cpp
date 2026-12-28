@@ -7,12 +7,18 @@
 #include <QPointer>
 #include <QSemaphore>
 
+namespace {
+std::atomic_bool s_leftBehind = false;
+}
+
+bool CoreClient::leftBehind() { return s_leftBehind; }
+
 CoreClient::CoreClient(std::shared_ptr<Core> core, QObject *parent) : QObject(parent), m_core(std::move(core)) {
     m_commandWorker = new QObject;
-    m_commandWorker->moveToThread(&m_commands);
-    connect(&m_commands, &QThread::finished, m_commandWorker, &QObject::deleteLater);
-    m_commands.setObjectName("mxchat-commands");
-    m_commands.start();
+    m_commandWorker->moveToThread(m_commands);
+    connect(m_commands, &QThread::finished, m_commandWorker, &QObject::deleteLater);
+    m_commands->setObjectName("mxchat-commands");
+    m_commands->start();
     m_fileWorker = new QObject;
     m_fileWorker->moveToThread(m_files);
     connect(m_files, &QThread::finished, m_fileWorker, &QObject::deleteLater);
@@ -38,13 +44,28 @@ CoreClient::~CoreClient() {
         delete m_files;
     if (m_listener) {
         // The listener wakes at least every half second to see the flag.
-        m_listener->wait(2000);
-        delete m_listener;
+        if (m_listener->wait(2000))
+            delete m_listener;
+        else
+            s_leftBehind = true;
     }
-    if (idle)
-        QMetaObject::invokeMethod(m_commandWorker, [core = m_core] { core->close(); }, Qt::BlockingQueuedConnection);
-    m_commands.quit();
-    m_commands.wait(3000);
+    // Never wait for the core without a limit: a call that hangs would keep the
+    // process alive with no window, holding the lock and the database.
+    if (idle) {
+        auto closed = std::make_shared<QSemaphore>();
+        QMetaObject::invokeMethod(m_commandWorker, [core = m_core, closed] {
+            core->close();
+            closed->release();
+        }, Qt::QueuedConnection);
+        closed->tryAcquire(1, 3000);
+    }
+    m_commands->quit();
+    if (m_commands->wait(500))
+        delete m_commands;
+    else
+        s_leftBehind = true;
+    if (!idle)
+        s_leftBehind = true;
 }
 
 // Each post runs one piece of work: the first that matters now, else one that can wait.

@@ -22,6 +22,10 @@ public:
     explicit CoreClient(std::shared_ptr<Core> core, QObject *parent = nullptr);
     ~CoreClient() override;
 
+    // True once a client went away with a core call that never came back. Its
+    // thread still runs, so the process must end without the usual cleanup.
+    static bool leftBehind();
+
     using Reply = std::function<void(const QJsonObject &)>;
 
     // Opens the database, then starts listening for events. done gets an
@@ -53,7 +57,7 @@ private:
     QThread *m_files = new QThread;
     QObject *m_fileWorker = nullptr;
     std::shared_ptr<Queue> m_fileQueue = std::make_shared<Queue>();
-    QThread m_commands;
+    QThread *m_commands = new QThread;
     QObject *m_commandWorker = nullptr;
     QThread *m_listener = nullptr;
     std::shared_ptr<std::atomic_bool> m_stop = std::make_shared<std::atomic_bool>(false);

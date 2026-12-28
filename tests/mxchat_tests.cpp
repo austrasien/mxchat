@@ -556,6 +556,22 @@ private slots:
         QTRY_COMPARE(core->commands(), (QStringList{"/busy", "/now 1", "/now 2", "/later 1", "/later 2"}));
     }
 
+    void aHungCoreDoesNotKeepTheAppAlive() {
+        auto core = std::make_shared<FakeCore>();
+        QElapsedTimer timer;
+        {
+            CoreClient client(core);
+            core->hold(true);
+            client.send("/stuck", 1);
+            QTRY_COMPARE(core->commands().size(), 1);
+            QVERIFY(!CoreClient::leftBehind());
+            timer.start();
+        }
+        QVERIFY(timer.elapsed() < 6000);
+        QVERIFY(CoreClient::leftBehind());
+        core->hold(false);
+    }
+
     void aFileOnItsWayHoldsNothingUp() {
         QTemporaryDir dir;
         QFile file(dir.path() + "/gros.bin");

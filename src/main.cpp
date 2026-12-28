@@ -13,8 +13,12 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <cstdio>
+#include <cstdlib>
+
 #include "backend.h"
 #include "core.h"
+#include "coreclient.h"
 #include "calls.h"
 #include "fonts.h"
 #include "portalfilepicker.h"
@@ -22,7 +26,7 @@
 #include "theme.h"
 #include "translator.h"
 
-int main(int argc, char *argv[]) {
+static int run(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("mxchat");
     app.setApplicationVersion("0.1.0");
@@ -114,4 +118,15 @@ int main(int argc, char *argv[]) {
     }
 
     return app.exec();
+}
+
+int main(int argc, char *argv[]) {
+    const int code = run(argc, argv);
+    // A core call that hangs would block the exit handlers too.
+    if (CoreClient::leftBehind()) {
+        qWarning("The SimpleX core did not answer; quitting without closing it.");
+        std::fflush(nullptr);
+        std::_Exit(code);
+    }
+    return code;
 }
