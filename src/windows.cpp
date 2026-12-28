@@ -7,6 +7,7 @@
 #include <QUrl>
 
 #include "backend.h"
+#include "log.h"
 
 Windows::Windows(QQmlEngine *engine, Backend *backend, QQuickWindow *first, QObject *parent)
     : QObject(parent), m_engine(engine), m_backend(backend) {
@@ -29,6 +30,8 @@ void Windows::adopt(QQuickWindow *window, Backend *view) {
     view->setWindowOpen(window->isVisible());
     connect(window, &QWindow::visibleChanged, view, &Backend::setWindowOpen);
     connect(view, &Backend::windowRequested, this, &Windows::open);
+    if (Log::isOpen())
+        connect(window, &QQuickWindow::frameSwapped, this, &Log::frame, Qt::DirectConnection);
 }
 
 QQuickWindow *Windows::open(const QString &ref) {

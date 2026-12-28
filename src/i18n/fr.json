@@ -1,6 +1,7 @@
 {
   "%1 does not answer · Ctrl+R for a new code": "%1 ne répond plus · Ctrl+R pour un nouveau code",
   "%1 follows your call": "%1 suit ton appel",
+  "%1 is answering…": "%1 est en train de répondre…",
   "%1 listens to your meeting": "%1 écoute ta réunion",
   "%1 no longer follows your call": "%1 ne suit plus ton appel",
   "%1 no longer listens to your meeting": "%1 n’écoute plus ta réunion",
@@ -191,6 +192,7 @@
   "sending…": "envoi…",
   "starting": "démarrage",
   "starting…": "démarrage…",
+  "the SimpleX core does not answer. Quit (Ctrl+Q) and start Messages X again.": "le cœur SimpleX ne répond pas. Quitte (Ctrl+Q) et relance Messages X.",
   "the phone does not answer": "le téléphone ne répond pas",
   "waiting for an answer…": "en attente de réponse…",
   "waiting for the phone": "en attente du téléphone",

@@ -94,6 +94,7 @@ Item {
         }
         Rectangle {
             visible: row.busy
+            opacity: win.blink ? 1 : 0.15
             anchors.right: square.right
             anchors.bottom: square.bottom
             anchors.margins: -3
@@ -163,6 +164,7 @@ Item {
                 Label {
                     visible: row.busy || row.following
                     text: row.following ? "◉" : "●"
+                    opacity: row.busy && !win.blink ? 0.15 : 1
                     color: row.following ? (theme.colors.red || theme.accent) : (theme.colors.orange || theme.colors.yellow || theme.accent)
                     font.pixelSize: Math.max(9, win.font.pixelSize - 3)
                 }

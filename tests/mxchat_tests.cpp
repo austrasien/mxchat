@@ -32,6 +32,7 @@
 #include "models.h"
 #include "qrcode.h"
 #include "theme.h"
+#include "log.h"
 #include "translator.h"
 #include "windows.h"
 
@@ -783,6 +784,126 @@ private slots:
         core->hold(false);
         QTRY_VERIFY(backend.answering());
         QTRY_COMPARE(reads(), asked + 1);
+    }
+
+    void aCodeThatNeverComesIsAskedAgain() {
+        QTemporaryDir dir;
+        auto core = std::make_shared<FakeCore>();
+        core->hold(true, "/start remote host");
+        Backend backend(core, dir.path());
+        backend.setHostWatch(150, 50);
+        backend.start();
+        const auto starts = [&core] { return core->commands().filter("/start remote host").size(); };
+        // It hangs once, then works.
+        QTRY_COMPARE(starts(), 1);
+        core->hold(false);
+        QTRY_COMPARE(backend.state(), QString("connected"));
+        // It hangs for good: three tries, then the reason; Ctrl+R starts over.
+        const auto before = starts();
+        core->hold(true, "/start remote host");
+        core->push(QJsonObject{{"result", QJsonObject{{"type", "remoteHostStopped"}, {"remoteHostId_", 1}}}});
+        QTRY_COMPARE(backend.state(), QString("disconnected"));
+        QTRY_COMPARE(backend.state(), QString("error"));
+        QCOMPARE(starts(), before + 3);
+        QVERIFY(backend.errorText().contains("does not answer"));
+        QTest::qWait(400);
+        QCOMPARE(starts(), before + 3);
+        core->hold(false);
+        backend.reconnect();
+        QTRY_COMPARE(backend.state(), QString("connected"));
+        QCOMPARE(backend.chatList().rowCount(), 5);
+    }
+
+    void theLogTellsWhatHappenedButNoMessage() {
+        QCOMPARE(Log::brief("/_send @3 live=off ttl=default sign=off json [{\"text\":\"secret\"}]"), QString("/_send @3 live=off ttl=default sign=off …"));
+        QCOMPARE(Log::brief("/_get chat @1 count=50 search=mon secret"), QString("/_get chat @1 count=50 …"));
+        QCOMPARE(Log::brief("/store remote file 1 encrypt=off /home/moi/secret.pdf"), QString("/store remote file 1 encrypt=off …"));
+        QCOMPARE(Log::brief("/start remote host 1 multicast=off addr=100.64.0.1 iface=\"x\" port=45601"), QString("/start remote host 1 multicast=off …"));
+        QCOMPARE(Log::outcome({{"error", QJsonObject{{"type", "error"}, {"errorType", QJsonObject{{"type", "commandError"}, {"message", "secret"}}}}}}),
+                 QString("error error/commandError"));
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/state/log";
+        QVERIFY(Log::open(path));
+        const auto read = [&path] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+        };
+        {
+            auto core = std::make_shared<FakeCore>();
+            Backend backend(core, dir.path() + "/data");
+            backend.start();
+            QTRY_COMPARE(backend.messageList().rowCount(), 5);
+            QVERIFY(backend.send("motsecret"));
+            core->push(FakeCore::incomingText(3, "Bruno Keller", 9001, "motsecret"));
+            backend.search("motsecret");
+            QTRY_VERIFY(!core->commands().filter("search=motsecret").isEmpty());
+            QTest::qWait(200);
+            backend.logHealth();
+        }
+        const QString log = read();
+        for (const char *expected : {"/_send @1", "← ok in", "connected", "newChatItems", "health", " MB"})
+            QVERIFY2(log.contains(expected), expected);
+        for (const char *hidden : {"motsecret", "Bruno", "Keller", "Alice"})
+            QVERIFY2(!log.contains(hidden), hidden);
+        QCOMPARE(QFile::permissions(path) & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+        Log::close();
+        // Past its size it turns over, and only two old ones stay.
+        QVERIFY(Log::open(path, 200));
+        for (int i = 0; i < 40; ++i)
+            Log::line("test", QString("line %1").arg(i));
+        Log::close();
+        QVERIFY(QFileInfo(path).size() <= 260);
+        QCOMPARE(QDir(dir.path() + "/state").entryList(QDir::Files).size(), 3);
+    }
+
+    void anAgentAnsweringBlinks() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Fonts fonts(dir.path(), "/bin/false");
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path() + "/data");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fonts", &fonts);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start();
+        QTRY_COMPARE(backend.messageList().rowCount(), 5);
+        backend.selectRef("@4");
+        auto *line = item(window->contentItem(), "answering");
+        QVERIFY(!line->isVisible());
+        const auto sign = [&](qint64 id, bool on) {
+            core->push(FakeCore::incomingText(4, "Chloé Durand", id, QStringLiteral("⚙️ MX-E {\"type\":\"occupe\",\"occupe\":%1}").arg(on ? "true" : "false")));
+        };
+        sign(7001, true);
+        QTRY_VERIFY(line->isVisible());
+        QTRY_VERIFY(!window->property("blink").toBool());
+        QTRY_VERIFY(window->property("blink").toBool());
+        QVERIFY(line->isVisible());
+        // Only in that agent's chat.
+        backend.selectRef("@1");
+        QTRY_VERIFY(!line->isVisible());
+        backend.selectRef("@4");
+        QTRY_VERIFY(line->isVisible());
+        sign(7003, false);
+        QTRY_VERIFY(!line->isVisible());
+        QVERIFY(window->property("blink").toBool());
+        // An older sign that comes late changes nothing.
+        sign(7002, true);
+        QTest::qWait(200);
+        QVERIFY(!line->isVisible());
+        // The phone leaves before the end: nothing blinks for ever.
+        sign(7004, true);
+        QTRY_VERIFY(line->isVisible());
+        core->hold(true, "/start remote host");
+        core->push(QJsonObject{{"result", QJsonObject{{"type", "remoteHostStopped"}, {"remoteHostId_", 1}}}});
+        QTRY_VERIFY(backend.busyAgents().isEmpty());
+        core->hold(false);
     }
 
     void aPhoneThatStopsAnsweringShows() {

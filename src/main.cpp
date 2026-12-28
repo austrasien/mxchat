@@ -21,6 +21,7 @@
 #include "coreclient.h"
 #include "calls.h"
 #include "fonts.h"
+#include "log.h"
 #include "portalfilepicker.h"
 #include "qrcode.h"
 #include "theme.h"
@@ -56,6 +57,12 @@ static int run(int argc, char *argv[]) {
     const QString socket = Windows::socketPath();
     if (!fake && Windows::askRunning(socket))
         return 0;
+    // Everything the app does, to look into what went wrong: no message in it.
+    if (!fake) {
+        Log::open(QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) + "/mxchat/mxchat.log");
+        Log::line("app", QStringLiteral("started %1, Qt %2, pid %3").arg(app.applicationVersion(), qVersion()).arg(app.applicationPid()));
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, [] { Log::line("app", "quitting"); });
+    }
     std::shared_ptr<Core> core;
     QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (fake) {
@@ -94,6 +101,13 @@ static int run(int argc, char *argv[]) {
     if (!fake && backend.state() != "error")
         windows.listen(socket);
 
+    QTimer health;
+    QObject::connect(&health, &QTimer::timeout, &backend, &Backend::logHealth);
+    if (Log::isOpen()) {
+        backend.logHealth();
+        health.start(60000);
+    }
+
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
     // press the keys in OMARCHY_LOOK_KEYS through the window's Shortcuts,
@@ -131,9 +145,11 @@ static int run(int argc, char *argv[]) {
 
 int main(int argc, char *argv[]) {
     const int code = run(argc, argv);
+    Log::line("app", "ended");
     // A core call that hangs would block the exit handlers too.
     if (CoreClient::leftBehind()) {
         qWarning("The SimpleX core did not answer; quitting without closing it.");
+        Log::line("app", "ended with a core call left hanging");
         std::fflush(nullptr);
         std::_Exit(code);
     }

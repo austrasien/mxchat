@@ -83,6 +83,14 @@ The chat list marks a busy agent with an orange dot, and an agent that follows y
 ring. In an agent's chat, *join my call* (Ctrl+J) sends `⚙️ MX-A {"action":"suivre"}`. Outside a call,
 it first starts the PC's microphone for a meeting in the room, with `~/.local/bin/ecoute-reunion irl`.
 
+While an agent answers, its sign blinks in the list and a line says so above the message field.
+
+## Log
+
+What the app does goes to `~/.local/state/mxchat/mxchat.log` (three files of 5 MB at most, readable by
+you alone): the commands to the core and how long each took, the phone's session, the windows, and the
+memory and processor every minute. No message, name, search or file name is written there.
+
 ## Status
 
 Checked without a phone: the window, keys and mouse against a fake core; two real SimpleX call pages

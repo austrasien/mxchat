@@ -33,6 +33,17 @@ ApplicationWindow {
     readonly property bool connected: backend.state === "connected"
     readonly property int timeWidth: timeMetrics.advanceWidth + 4
     readonly property bool currentIsAgent: backend.agents.indexOf(backend.currentRef) >= 0
+    // An agent answers: its sign blinks, two frames a second at most and only
+    // while one shows, so it costs next to nothing.
+    readonly property bool currentAnswers: win.connected && backend.busyAgents.indexOf(backend.currentRef) >= 0
+    property bool blink: true
+    Timer {
+        interval: 600
+        repeat: true
+        running: win.visible && backend.busyAgents.length > 0
+        onTriggered: win.blink = !win.blink
+        onRunningChanged: win.blink = true
+    }
     readonly property bool currentFollows: backend.followingAgents.indexOf(backend.currentRef) >= 0
     // The message picked with the keyboard or the mouse, or -1.
     // What was typed in each chat, kept while the app runs.
@@ -641,6 +652,28 @@ ApplicationWindow {
                                 horizontalAlignment: Text.AlignHCenter
                                 color: win.dim
                                 text: qsTr("No messages yet. Say hello.")
+                            }
+
+                            RowLayout {
+                                objectName: "answering"
+                                visible: win.currentAnswers
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 14
+                                Layout.rightMargin: 14
+                                Layout.topMargin: 6
+                                spacing: 8
+                                Label {
+                                    text: "●"
+                                    color: theme.colors.orange || theme.colors.yellow || theme.accent
+                                    opacity: win.blink ? 1 : 0.15
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    color: theme.colors.orange || theme.colors.yellow || theme.accent
+                                    font.pixelSize: Math.max(9, win.font.pixelSize - 1)
+                                    text: qsTr("%1 is answering…").arg(backend.currentName)
+                                }
                             }
 
                             // What the next message answers, or edits.

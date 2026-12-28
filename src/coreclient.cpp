@@ -1,6 +1,7 @@
 #include "coreclient.h"
 
 #include "core.h"
+#include "log.h"
 
 #include <QCoreApplication>
 #include <QMetaObject>
@@ -18,6 +19,12 @@ bool CoreClient::leftBehind() { return s_leftBehind; }
 
 CoreClient::CoreClient(std::shared_ptr<Core> core, QObject *parent) : QObject(parent), m_core(std::move(core)) {
     startWorkers();
+    connect(&m_waiting, &QTimer::timeout, this, [this] {
+        for (const auto &call : std::as_const(m_calls))
+            if (call->since.elapsed() > 5000)
+                Log::line("core", QStringLiteral("#%1 still waiting after %2 s: %3").arg(call->number).arg(call->since.elapsed() / 1000).arg(call->brief));
+    });
+    m_waiting.start(10000);
 }
 
 void CoreClient::startWorkers() {
@@ -56,14 +63,18 @@ void CoreClient::retireWorkers() {
     m_fileQueue = std::make_shared<Queue>();
 }
 
-void CoreClient::abandon(const QString &error) {
-    if (std::none_of(m_calls.begin(), m_calls.end(), [](const auto &call) { return call->phone; }))
+void CoreClient::abandon(const QString &error, bool evenAlone) {
+    if (m_calls.isEmpty())
+        return;
+    if (!evenAlone && std::none_of(m_calls.begin(), m_calls.end(), [](const auto &call) { return call->phone; }))
         return;
     retireWorkers();
     startWorkers();
     const auto calls = std::exchange(m_calls, {});
-    for (const auto &call : calls)
+    for (const auto &call : calls) {
         call->done = true;
+        Log::line("core", QStringLiteral("#%1 given up after %2 ms: %3").arg(call->number).arg(call->since.elapsed()).arg(call->brief));
+    }
     const QJsonObject answer{{"error", QJsonObject{{"type", error}}}};
     for (const auto &call : calls)
         if (call->phone && call->reply)
@@ -174,13 +185,25 @@ void CoreClient::send(const QString &command, int rhId, Reply reply, Priority pr
     auto call = std::make_shared<Call>();
     call->reply = std::move(reply);
     call->phone = rhId >= 0 || priority == File;
+    call->number = ++m_sent;
+    call->since.start();
+    if (Log::isOpen()) {
+        call->brief = Log::brief(command);
+        Log::line("core", QStringLiteral("#%1 → %2%3%4").arg(call->number).arg(rhId < 0 ? "pc " : "phone ", call->brief, priority == Later ? " (later)" : ""));
+    }
     m_calls << call;
     post([self, core = m_core, command, rhId, call] {
+        QElapsedTimer own;
+        own.start();
         const QJsonObject res = rhId < 0 ? core->local(command) : core->remote(rhId, command);
         QMetaObject::invokeMethod(
-            qApp, [self, res, call] {
-                if (!self || call->done)
+            qApp, [self, res, call, took = own.elapsed()] {
+                if (!self || call->done) {
+                    Log::line("core", QStringLiteral("#%1 ← too late, %2").arg(call->number).arg(Log::outcome(res)));
                     return;
+                }
+                if (Log::isOpen())
+                    Log::line("core", QStringLiteral("#%1 ← %2 in %3 ms (%4 ms in the queue)").arg(call->number).arg(Log::outcome(res)).arg(took).arg(qMax<qint64>(0, call->since.elapsed() - took)));
                 call->done = true;
                 self->m_calls.removeOne(call);
                 if (call->reply)
@@ -197,6 +220,9 @@ QJsonObject CoreClient::sendAndWait(const QString &command, int rhId, int timeou
         *result = rhId < 0 ? core->local(command) : core->remote(rhId, command);
         done->release();
     });
-    done->tryAcquire(1, timeoutMs);
+    if (!done->tryAcquire(1, timeoutMs)) {
+        Log::line("core", QStringLiteral("no answer in %1 ms: %2").arg(timeoutMs).arg(Log::brief(command)));
+        return {};  // the call still writes to result
+    }
     return *result;
 }

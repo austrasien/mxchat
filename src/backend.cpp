@@ -1,5 +1,7 @@
 #include "backend.h"
 
+#include "log.h"
+
 #include <algorithm>
 #include <utility>
 #include <QSaveFile>
@@ -53,6 +55,9 @@ QPair<QString, QString> bindAddress() {
 constexpr int kNewHostPort = 45601;
 constexpr int kPrefetch = 12;
 constexpr int kPageSize = 100;
+// The longest answer the hub allows an agent is 60 min: past this its end was missed.
+constexpr int kBusyMaxMs = 65 * 60 * 1000;
+constexpr int kHostTries = 3;
 // New messages come as events, so a chat read from the phone stays good for long.
 constexpr qint64 kFreshMs = 120 * 60 * 1000;
 
@@ -120,8 +125,14 @@ void Backend::tell(const QString &text) { emit (m_windowOpen ? this : front())->
 
 void Backend::setWindowOpen(bool open) {
     m_windowOpen = open;
+    Log::line("window", QStringLiteral("%1 %2").arg(m_shared->views.indexOf(this)).arg(open ? "opened" : "closed"));
     if (!open)
         setWindowActive(false);
+}
+
+void Backend::logHealth() const {
+    Log::health(int(std::count_if(m_shared->views.cbegin(), m_shared->views.cend(), [](const Backend *v) { return v->m_windowOpen; })),
+                int(m_cache.size()));
 }
 
 void Backend::openWindow(const QString &ref) { emit windowRequested(ref.isEmpty() ? m_currentRef : ref); }
@@ -187,6 +198,15 @@ Backend::Backend(std::shared_ptr<Core> core, QString dataDir, QObject *parent)
     m_reconnect.setSingleShot(true);
     m_reconnect.setInterval(1500);
     connect(&m_reconnect, &QTimer::timeout, this, &Backend::reconnect);
+    m_shared->hostAnswer.setSingleShot(true);
+    m_shared->hostAnswer.setInterval(10000);
+    connect(&m_shared->hostAnswer, &QTimer::timeout, this, [this] {
+        if (m_rhId >= 0 || !m_client || m_stopped)
+            return;
+        m_client->abandon({}, true);
+        m_hostStarted = true;  // it may have started all the same: stop it first
+        hostFailed(tr("the SimpleX core does not answer. Quit (Ctrl+Q) and start Messages X again."));
+    });
     setPhoneWatch(30000, 10000);
     m_silence.setSingleShot(true);
     connect(&m_ping, &QTimer::timeout, this, &Backend::ping);
@@ -216,6 +236,8 @@ QString Backend::currentType() const {
 }
 
 void Backend::setState(const QString &state, const QString &error) {
+    if (state != m_state || error != m_error)
+        Log::line("session", state + (error.isEmpty() ? QString() : ": " + error));
     m_state = state;
     m_error = error;
     emit m_root->stateChanged();
@@ -232,6 +254,7 @@ void Backend::setWindowActive(bool active) {
     if (active == m_windowActive)
         return;
     m_windowActive = active;
+    Log::line("window", QStringLiteral("%1 %2").arg(m_shared->views.indexOf(this)).arg(active ? "active" : "left"));
     if (active)
         m_shared->lastActive = this;
     emit windowActiveChanged();
@@ -274,11 +297,33 @@ void Backend::start() {
             QDir().mkpath(paths.value(key).toString());
         m_client->send("/set file paths " + QString::fromUtf8(QJsonDocument(paths).toJson(QJsonDocument::Compact)), -1);
         m_client->send("/_start main=on", -1);
+        m_shared->hostAnswer.start();
         m_client->send("/list remote hosts", -1, [this](const QJsonObject &reply) { startHost(reply); });
     });
 }
 
+void Backend::setHostWatch(int limitMs, int retryMs) {
+    m_shared->hostAnswer.setInterval(limitMs);
+    m_reconnect.setInterval(retryMs);
+}
+
+void Backend::hostFailed(const QString &error) {
+    m_shared->hostAnswer.stop();
+    Log::line("session", QStringLiteral("no code, try %1 of %2").arg(m_shared->hostTries + 1).arg(kHostTries));
+    if (++m_shared->hostTries < kHostTries) {
+        m_reconnect.start();
+        return;
+    }
+    m_shared->hostTries = 0;
+    setState("error", tr("The phone session could not start: %1").arg(error));
+}
+
 void Backend::startHost(const QJsonObject &hostList) {
+    // Without the list, the phone would be taken for a new one.
+    if (const QString error = chatdata::errorOf(hostList); !error.isEmpty()) {
+        hostFailed(error);
+        return;
+    }
     const QJsonArray hosts = chatdata::resultOf(hostList).value("remoteHosts").toArray();
     QString command;
     if (!hosts.isEmpty()) {
@@ -302,6 +347,7 @@ void Backend::startHost(const QJsonObject &hostList) {
         m_knownHost = -1;
         const auto [address, iface] = bindAddress();
         if (address.isEmpty()) {
+            m_shared->hostAnswer.stop();
             setState("error", tr("No network to reach the phone on: connect Tailscale or a network."));
             return;
         }
@@ -312,9 +358,11 @@ void Backend::startHost(const QJsonObject &hostList) {
     m_client->send(command, -1, [this](const QJsonObject &reply) {
         const QString error = chatdata::errorOf(reply);
         if (!error.isEmpty()) {
-            setState("error", tr("The phone session could not start: %1").arg(error));
+            hostFailed(error);
             return;
         }
+        m_shared->hostAnswer.stop();
+        m_shared->hostTries = 0;
         m_hostStarted = true;
         m_invitation = chatdata::resultOf(reply).value("invitation").toString();
         m_sessionCode.clear();
@@ -332,6 +380,7 @@ void Backend::reconnect() {
         leavePhone();
         setState("disconnected");
     }
+    m_shared->hostAnswer.start();
     auto restart = [this](const QJsonObject &) {
         m_client->send("/list remote hosts", -1, [this](const QJsonObject &reply) { startHost(reply); });
     };
@@ -355,6 +404,7 @@ void Backend::stop() {
 void Backend::onEvent(const QJsonObject &event) {
     const QJsonObject r = chatdata::resultOf(event);
     const QString type = r.value("type").toString();
+    Log::line("event", type);
 
     if (type.startsWith("call")) {
         m_calls->onEvent(r);
@@ -436,6 +486,8 @@ void Backend::onConnected(int rhId, const QString &name) {
     if (!name.isEmpty())
         m_hostName = name;
     m_invitation.clear();
+    m_shared->hostAnswer.stop();
+    m_shared->hostTries = 0;
     m_answering = true;
     m_pinging = false;
     m_ping.start();
@@ -452,6 +504,7 @@ void Backend::setAnswering(bool answering) {
     if (answering == m_answering)
         return;
     m_answering = answering;
+    Log::line("session", answering ? "the phone answers again" : "the phone does not answer");
     // Back from a silence: something may have been missed.
     if (answering) {
         m_shared->readAt.clear();
@@ -486,6 +539,11 @@ void Backend::leavePhone() {
     m_silence.stop();
     m_pinging = false;
     m_answering = true;
+    // The end of an answer would come while the phone is away.
+    if (!m_busy.isEmpty()) {
+        m_busy.clear();
+        emit m_root->agentsChanged();
+    }
     if (m_client)
         m_client->abandon(tr("the phone does not answer"));
 }
@@ -1171,10 +1229,17 @@ void Backend::handleMx(const QString &ref, const QJsonObject &chatItem, bool fre
             emit m_root->agentsChanged();
         return;
     }
-    if (o.contains("occupe")) {
-        if (o.value("occupe").toBool())
+    // Two signs received together may come in the wrong order: the newest counts.
+    if (o.contains("occupe") && id >= m_shared->busySeen.value(ref)) {
+        m_shared->busySeen.insert(ref, id);
+        Log::line("agent", ref + (o.value("occupe").toBool() ? " is answering" : " is done"));
+        if (o.value("occupe").toBool()) {
             m_busy.insert(ref);
-        else
+            QTimer::singleShot(kBusyMaxMs, this, [this, ref, id] {
+                if (m_shared->busySeen.value(ref) == id && m_busy.remove(ref))
+                    emit m_root->agentsChanged();
+            });
+        } else
             m_busy.remove(ref);
         changed = true;
     }

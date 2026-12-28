@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QJsonObject>
+#include <QTimer>
 #include <QList>
 #include <QMutex>
 #include <QObject>
@@ -43,8 +45,10 @@ public:
     QJsonObject sendAndWait(const QString &command, int rhId, int timeoutMs);
     // Gives up on every command the phone has not answered: each gets this error
     // for a reply, a late answer is dropped, and what comes next runs on fresh
-    // threads, since a call that hangs keeps the one it is on.
-    void abandon(const QString &error);
+    // threads, since a call that hangs keeps the one it is on. This computer's own
+    // commands go with them, without a reply; evenAlone gives up on those even if
+    // none is the phone's.
+    void abandon(const QString &error, bool evenAlone = false);
 
 signals:
     void event(const QJsonObject &event);
@@ -60,6 +64,9 @@ private:
         Reply reply;
         bool phone = false;
         bool done = false;
+        int number = 0;
+        QString brief;       // for the log
+        QElapsedTimer since;
     };
     void post(std::function<void()> work, Priority priority = Now);
     void startWorkers();
@@ -69,6 +76,8 @@ private:
     std::shared_ptr<Queue> m_queue = std::make_shared<Queue>();
     QList<std::shared_ptr<Call>> m_calls;
     QList<QThread *> m_retired;
+    int m_sent = 0;
+    QTimer m_waiting;  // says in the log which commands hang
     QThread *m_files = nullptr;
     QObject *m_fileWorker = nullptr;
     std::shared_ptr<Queue> m_fileQueue = std::make_shared<Queue>();
