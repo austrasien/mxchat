@@ -53,6 +53,8 @@ QPair<QString, QString> bindAddress() {
 constexpr int kNewHostPort = 45601;
 constexpr int kPrefetch = 12;
 constexpr int kPageSize = 100;
+// New messages come as events, so a chat read from the phone stays good for long.
+constexpr qint64 kFreshMs = 120 * 60 * 1000;
 
 // Nearly always the end; before the messages still on their way.
 void insertInOrder(QList<Message> &items, const Message &m) {
@@ -238,10 +240,9 @@ void Backend::setWindowActive(bool active) {
         const int row = m_chats.indexOf(m_currentRef);
         if (row >= 0 && m_chats.at(row).unread > 0)
             markRead(m_currentRef);
-        catchUp();
+        if (stale())
+            catchUp();
     }
-    if (active)
-        ping();
 }
 
 void Backend::start() {
@@ -451,6 +452,13 @@ void Backend::setAnswering(bool answering) {
     if (answering == m_answering)
         return;
     m_answering = answering;
+    // Back from a silence: something may have been missed.
+    if (answering) {
+        m_shared->readAt.clear();
+        for (Backend *view : std::as_const(m_shared->views))
+            if (view->m_windowOpen && !view->m_currentRef.isEmpty())
+                view->catchUp();
+    }
     emit m_root->stateChanged();
 }
 
@@ -473,6 +481,7 @@ void Backend::ping() {
 
 void Backend::leavePhone() {
     m_rhId = -1;
+    m_shared->readAt.clear();
     m_ping.stop();
     m_silence.stop();
     m_pinging = false;
@@ -549,6 +558,8 @@ void Backend::fetchChat(const QString &ref, bool later) {
                 view->setLoading(false);
             return;
         }
+        if (chatdata::errorOf(reply).isEmpty())
+            m_shared->readAt.insert(ref, QDateTime::currentMSecsSinceEpoch());
         // The page as it joins the lines already there; follows says whether it does.
         const auto joined = [&](const QList<Message> &before, bool *follows) {
             // The older pages already read stay, as long as this one follows on from them.
@@ -606,9 +617,17 @@ void Backend::addMissing(const QString &ref, const Message &m) {
 
 // Coming back to the window: what was written on the phone meanwhile joins the
 // open chat, without resetting the view.
+bool Backend::stale() const {
+    // No event tells of a note written on the phone.
+    return m_currentRef.startsWith('*')
+           || QDateTime::currentMSecsSinceEpoch() - m_shared->readAt.value(m_currentRef) > kFreshMs;
+}
+
 void Backend::catchUp() {
     const QString ref = m_currentRef;
     remote(QString("/_get chat %1 count=%2").arg(ref).arg(kPageSize), [this, ref](const QJsonObject &reply) {
+        if (chatdata::errorOf(reply).isEmpty())
+            m_shared->readAt.insert(ref, QDateTime::currentMSecsSinceEpoch());
         for (const QJsonValue &v : chatdata::resultOf(reply).value("chat").toObject().value("chatItems").toArray())
             if (const QJsonObject item = v.toObject(); !chatdata::isHidden(item))
                 addMissing(ref, chatdata::messageFrom(item));

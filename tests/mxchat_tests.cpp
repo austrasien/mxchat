@@ -735,6 +735,43 @@ private slots:
         QCOMPARE(core->commands().filter("/start remote host").size(), 1);
     }
 
+    void comingBackToAWindowAsksThePhoneRarely() {
+        QTemporaryDir dir;
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path());
+        backend.setPhoneWatch(60000, 200);
+        backend.start();
+        QTRY_COMPARE(backend.messageList().rowCount(), 5);
+        QTest::qWait(300);
+        const auto comeBack = [&] {
+            for (int i = 0; i < 5; ++i) {
+                backend.setWindowActive(false);
+                backend.setWindowActive(true);
+            }
+            QTest::qWait(200);
+        };
+        qsizetype asked = core->commands().size();
+        comeBack();
+        QCOMPARE(core->commands().size(), asked);
+        // Notes written on the phone come with no event: those are asked for.
+        backend.selectRef("*1");
+        QTest::qWait(200);
+        asked = core->commands().size();
+        comeBack();
+        QCOMPARE(core->commands().size(), asked + 5);
+        // Back from a silence, the open chat is read again.
+        backend.selectRef("@1");
+        QTest::qWait(200);
+        backend.setPhoneWatch(50, 200);
+        core->hold(true, "/u");
+        QTRY_VERIFY(!backend.answering());
+        const auto reads = [&core] { return core->commands().filter("/_get chat @1 ").size(); };
+        asked = reads();
+        core->hold(false);
+        QTRY_VERIFY(backend.answering());
+        QTRY_COMPARE(reads(), asked + 1);
+    }
+
     void aPhoneThatStopsAnsweringShows() {
         QTemporaryDir dir;
         auto core = std::make_shared<FakeCore>();

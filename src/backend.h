@@ -73,6 +73,7 @@ struct Shared {
     QSet<qint64> openWhenReceived;
     QHash<QString, QList<Message>> cache;
     QStringList cacheOrder;  // least recently kept first
+    QHash<QString, qint64> readAt;  // when the phone last gave each chat, in ms
     QTimer reconnect;
     QTimer ping;
     QTimer silence;
@@ -329,6 +330,8 @@ private:
     void dropPending(const QString &ref, qint64 id);
     void addMissing(const QString &ref, const Message &m);
     void catchUp();
+    // Whether the open chat is worth asking the phone for again.
+    bool stale() const;
     void markRead(const QString &ref);
     void addItems(const QJsonArray &items, bool fromEvent);
     void updateItem(const QJsonObject &chatInfo, const QJsonObject &chatItem);
