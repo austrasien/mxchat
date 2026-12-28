@@ -70,6 +70,7 @@ Rectangle {
             text: bar.call.mic ? qsTr("mic on") : qsTr("mic off")
             active: !bar.call.mic
             activeColor: theme.colors.red || theme.accent
+            hoverColor: activeColor
             hint: "Ctrl+Shift+M"
             onClicked: bar.call.toggleMic()
         }

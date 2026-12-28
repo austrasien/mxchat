@@ -667,6 +667,19 @@ private slots:
         };
         QCOMPARE(shown().size(), 1);
 
+        // Under the mouse, a header button takes its own color, then gives it back.
+        for (const auto &[name, key] : {std::pair{"callButton", "green"}, {"listsButton", "magenta"}}) {
+            auto *button = item(one->contentItem(), name);
+            QTRY_VERIFY(button->isVisible());
+            const auto fill = [button] { return button->property("background").value<QObject *>()->property("color").value<QColor>(); };
+            QCOMPARE(fill().alpha(), 0);
+            QTest::mouseMove(one, button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+            QTRY_COMPARE(fill(), theme.colors().value(key).value<QColor>());
+            QVERIFY(button->property("color").value<QColor>() != fill());
+            QTest::mouseMove(one, QPoint(one->width() / 2, one->height() / 2));
+            QTRY_COMPARE(fill().alpha(), 0);
+        }
+
         // Ctrl+K, a name, Ctrl+Enter: a window for that chat, the first one unmoved.
         auto *switcher = one->findChild<QObject *>("switcher");
         QTest::keyClick(one, Qt::Key_K, Qt::ControlModifier);

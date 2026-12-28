@@ -434,6 +434,7 @@ ApplicationWindow {
                                         : win.currentFollows ? qsTr("◉ leave my call") : qsTr("◎ join my call")
                                     active: win.currentFollows
                                     activeColor: theme.colors.red || theme.accent
+                                    hoverColor: win.currentFollows ? activeColor : (theme.colors.green || theme.accent)
                                     hint: "Ctrl+J"
                                     onClicked: backend.toggleAgentCall()
                                 }
@@ -441,12 +442,14 @@ ApplicationWindow {
                                     objectName: "callButton"
                                     visible: backend.currentType === "direct" && win.call.state === ""
                                     text: qsTr("☏ call")
+                                    hoverColor: theme.colors.green || theme.accent
                                     hint: qsTr("Ctrl+T audio · Ctrl+Shift+T video")
                                     onClicked: backend.startCall("audio")
                                 }
                                 HeaderButton {
                                     visible: backend.currentType === "direct" && win.call.state === "" && header.roomy
                                     text: qsTr("▶ video")
+                                    hoverColor: theme.colors.blue || theme.accent
                                     hint: "Ctrl+Shift+T"
                                     onClicked: backend.startCall("video")
                                 }
@@ -454,6 +457,7 @@ ApplicationWindow {
                                     objectName: "membersButton"
                                     visible: backend.currentType === "group"
                                     text: qsTr("members")
+                                    hoverColor: theme.colors.cyan || theme.accent
                                     hint: "Ctrl+I"
                                     onClicked: members.open()
                                 }
@@ -462,6 +466,7 @@ ApplicationWindow {
                                     visible: backend.currentType !== "local" && header.roomy
                                     text: backend.currentFavorite ? "★" : "☆"
                                     active: backend.currentFavorite
+                                    hoverColor: theme.colors.yellow || theme.accent
                                     hint: qsTr("First in the list (Ctrl+Shift+F)")
                                     onClicked: backend.toggleFavorite()
                                 }
@@ -470,6 +475,7 @@ ApplicationWindow {
                                     visible: backend.currentType !== "local" && (header.roomy || backend.currentMuted)
                                     text: backend.currentMuted ? qsTr("⊘ muted") : "♪"
                                     active: backend.currentMuted
+                                    hoverColor: theme.colors.orange || theme.colors.red || theme.accent
                                     hint: qsTr("Notifications on or off (Ctrl+Shift+N)")
                                     onClicked: backend.toggleMute()
                                 }
@@ -477,6 +483,7 @@ ApplicationWindow {
                                     objectName: "listsButton"
                                     visible: backend.currentType !== "local"
                                     text: qsTr("lists")
+                                    hoverColor: theme.colors.magenta || theme.accent
                                     hint: "Ctrl+L"
                                     onClicked: lists.open()
                                 }
