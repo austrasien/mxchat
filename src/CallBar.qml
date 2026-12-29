@@ -51,7 +51,7 @@ Rectangle {
                 : qsTr("Call with %1: connecting…").arg(bar.call.name)
         }
         Label {
-            visible: !bar.ringing && bar.call.encrypted
+            visible: !win.narrow && !bar.ringing && bar.call.encrypted
             text: qsTr("end-to-end encrypted")
             color: bar.ink
             font.pixelSize: Math.max(9, win.font.pixelSize - 2)
@@ -82,7 +82,7 @@ Rectangle {
             onClicked: bar.call.toggleCamera()
         }
         Label {
-            visible: !bar.ringing
+            visible: !win.narrow && !bar.ringing
             text: qsTr("screen: button in the call window")
             color: bar.ink
             font.pixelSize: Math.max(9, win.font.pixelSize - 2)

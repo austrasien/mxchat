@@ -22,6 +22,8 @@ Item {
     required property string image
     property bool current: false
     property bool folded: false
+    // In the row above the chat of a narrow window: sorted by time, so not dragged.
+    property bool strip: false
     signal picked()
     // Middle click or Ctrl+click: in a window of its own.
     signal pickedApart()
@@ -40,7 +42,7 @@ Item {
     DragHandler {
         id: drag
         target: null
-        enabled: row.favorite
+        enabled: row.favorite && !row.strip
         xAxis.enabled: false
         grabPermissions: PointerHandler.TakeOverForbidden
         // The translation is back to zero once let go: keep the last one.
@@ -62,8 +64,9 @@ Item {
     }
     Rectangle {
         visible: row.current
-        width: 3
-        height: parent.height
+        anchors.bottom: parent.bottom
+        width: row.strip ? parent.width : 3
+        height: row.strip ? 3 : parent.height
         color: theme.accent
     }
 
@@ -104,7 +107,8 @@ Item {
         // The number sits on the square's corner, like a badge.
         Label {
             visible: row.roman !== ""
-            anchors.horizontalCenter: square.left
+            // The wider ones stop at the list's edge, which would cut them.
+            x: Math.max(0, square.x - width / 2)
             anchors.verticalCenter: square.bottom
             text: row.roman
             color: theme.colors.bright_foreground || theme.foreground

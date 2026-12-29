@@ -31,6 +31,7 @@ Popup {
             Layout.bottomMargin: 6
         }
         // Two columns, so the whole list fits a short window; it scrolls if not.
+        // A narrow one has room for a single column.
         ScrollView {
             id: scroller
             Layout.preferredWidth: grid.implicitWidth
@@ -44,7 +45,7 @@ Popup {
             columnSpacing: 36
             rowSpacing: 6
             flow: GridLayout.TopToBottom
-            rows: Math.ceil(helpRows.count / 2)
+            rows: win.narrow ? helpRows.count : Math.ceil(helpRows.count / 2)
         Repeater {
             id: helpRows
             model: [
@@ -90,14 +91,15 @@ Popup {
                 required property var modelData
                 spacing: 16
                 Label {
-                    Layout.preferredWidth: 150
+                    Layout.preferredWidth: win.narrow ? 100 : 150
+                    wrapMode: Text.Wrap
                     text: modelData.keys
                     color: theme.accent
                     font.bold: true
                     font.pixelSize: Math.max(9, win.font.pixelSize - 1)
                 }
                 Label {
-                    Layout.preferredWidth: Math.min(340, Math.max(160, (win.width - 140) / 2 - 184))
+                    Layout.preferredWidth: win.narrow ? win.width - 200 : Math.min(340, Math.max(160, (win.width - 140) / 2 - 184))
                     text: modelData.action
                     wrapMode: Text.Wrap
                     font.pixelSize: Math.max(9, win.font.pixelSize - 1)

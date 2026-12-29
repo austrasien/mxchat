@@ -2410,6 +2410,54 @@ private slots:
             QTRY_COMPARE(window->size(), size);
         }
 
+        // As a column at the edge of the screen: everything shows, nothing is cut.
+        {
+            const QSize size = window->size();
+            auto *messageList = item(window->contentItem(), "messages");
+            for (const int width : {384, 320}) {
+                window->resize(width, 900);
+                QTRY_COMPARE(window->width(), width);
+                // The latest chats in a row above, in place of the list.
+                QTRY_VERIFY(!sidebar->isVisible());
+                auto *recent = item(window->contentItem(), "recentList");
+                QVERIFY(recent && recent->isVisible());
+                auto *latest = qobject_cast<QAbstractItemModel *>(backend.recentChats());
+                QCOMPARE(latest->rowCount(), backend.chats()->property("count").toInt());
+                for (int row = 1; row < latest->rowCount(); ++row)
+                    QVERIFY(latest->index(row - 1, 0).data(ChatListModel::TimeRole).toDateTime()
+                            >= latest->index(row, 0).data(ChatListModel::TimeRole).toDateTime());
+                for (const QString &ref : {QString("@1"), QString("@3")}) {
+                    backend.selectRef(ref);
+                    QTRY_COMPARE(backend.currentRef(), ref);
+                    QTest::qWait(200);
+                    grab(QString("narrow-%1-%2").arg(width).arg(ref.mid(1)));
+                    for (QQuickItem *part : {messageList, item(window->contentItem(), "composer"),
+                                             item(window->contentItem(), "attach"), item(window->contentItem(), "status")}) {
+                        QVERIFY(part && part->isVisible());
+                        const qreal right = part->mapToScene(QPointF(part->width(), 0)).x();
+                        QVERIFY2(right <= width, qPrintable(QString("%1 ends at %2 of %3").arg(part->objectName()).arg(right).arg(width)));
+                    }
+                }
+                auto *help = window->findChild<QObject *>("help");
+                QTest::keyClick(window, Qt::Key_F1);
+                QTRY_VERIFY(help->property("opened").toBool());
+                QTest::qWait(300);
+                grab(QString("narrow-%1-help").arg(width));
+                QVERIFY(help->property("width").toReal() <= width);
+                QTest::keyClick(window, Qt::Key_Escape);
+                QTRY_VERIFY(!help->property("visible").toBool());
+            }
+            // Folding has no room to undo: it opens the switcher.
+            QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
+            QTRY_VERIFY(switcher->property("opened").toBool());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!switcher->property("visible").toBool());
+            window->resize(size);
+            QTRY_COMPARE(window->size(), size);
+            QTRY_VERIFY(sidebar->isVisible());
+            QTRY_COMPARE(sidebar->width(), wide);
+        }
+
         // The time that shows under the mouse never moves the text.
         {
             int hovered = 0;

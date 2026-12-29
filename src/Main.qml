@@ -9,7 +9,8 @@ ApplicationWindow {
     id: win
     width: 1100
     height: 720
-    minimumWidth: 640
+    // Narrow enough for a column at the edge of the screen, as a Quake console.
+    minimumWidth: 320
     minimumHeight: 460
     visible: true
     // The unread count leads, so the bar and the window switcher show it.
@@ -74,7 +75,14 @@ ApplicationWindow {
     }
     // A window opened for one chat starts with its list folded.
     property bool folded: backend.firstWindow ? prefs.folded : true
+    // In a narrow window the list gives way to a row of pictures above the chat,
+    // and what folds it opens the switcher; what is remembered does not change.
+    readonly property bool narrow: width < 640
     function fold() {
+        if (win.narrow) {
+            switcher.open()
+            return
+        }
         win.folded = !win.folded
         if (backend.firstWindow)
             prefs.folded = win.folded
@@ -285,6 +293,37 @@ ApplicationWindow {
                 visible: win.call.state !== ""
             }
 
+            // ── Narrow: the latest chats, as many as fill the width ──────
+            Rectangle {
+                objectName: "recentBar"
+                visible: win.narrow && recentList.count > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 60
+                color: win.panel
+                ListView {
+                    id: recentList
+                    objectName: "recentList"
+                    readonly property int shown: Math.max(1, Math.floor(width / 48))
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    orientation: ListView.Horizontal
+                    interactive: false
+                    clip: true
+                    model: backend.recentChats
+                    delegate: ChatRow {
+                        width: recentList.width / recentList.shown
+                        // Past the edge there is only a sliver, or nothing.
+                        visible: index < recentList.shown
+                        folded: true
+                        strip: true
+                        current: ref === backend.currentRef
+                        onPicked: { backend.selectRef(ref); composer.focusInput() }
+                        onPickedApart: backend.openWindow(ref)
+                    }
+                }
+            }
+            Rectangle { visible: win.narrow && recentList.count > 0; Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.rule }
+
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -294,6 +333,7 @@ ApplicationWindow {
                 Rectangle {
                     id: sidebar
                     objectName: "sidebar"
+                    visible: !win.narrow
                     Layout.preferredWidth: win.folded ? 64 : Math.max(260, Math.min(360, win.width * 0.28))
                     Layout.fillHeight: true
                     color: win.panel
@@ -408,7 +448,7 @@ ApplicationWindow {
                     }
                 }
 
-                Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: win.rule }
+                Rectangle { visible: !win.narrow; Layout.fillHeight: true; Layout.preferredWidth: 1; color: win.rule }
 
                 // ── The open chat, or the connection ─────────────────────
                 StackLayout {
@@ -447,7 +487,7 @@ ApplicationWindow {
                                     color: theme.colors.bright_foreground || theme.foreground
                                 }
                                 Label {
-                                    visible: backend.loading || backend.loadingOlder
+                                    visible: !win.narrow && (backend.loading || backend.loadingOlder)
                                     text: qsTr("loading…")
                                     color: win.dim
                                     font.pixelSize: Math.max(9, win.font.pixelSize - 2)
@@ -458,17 +498,18 @@ ApplicationWindow {
                                     objectName: "agentCall"
                                     visible: win.currentIsAgent
                                     text: backend.agentCallPending ? "…"
+                                        : win.narrow ? (win.currentFollows ? "◉" : "◎")
                                         : win.currentFollows ? qsTr("◉ leave my call") : qsTr("◎ join my call")
                                     active: win.currentFollows
                                     activeColor: theme.colors.red || theme.accent
                                     hoverColor: win.currentFollows ? activeColor : (theme.colors.green || theme.accent)
-                                    hint: "Ctrl+J"
+                                    hint: !win.narrow ? "Ctrl+J" : (win.currentFollows ? qsTr("◉ leave my call") : qsTr("◎ join my call")) + " · Ctrl+J"
                                     onClicked: backend.toggleAgentCall()
                                 }
                                 HeaderButton {
                                     objectName: "callButton"
                                     visible: backend.currentType === "direct" && win.call.state === ""
-                                    text: qsTr("☏ call")
+                                    text: win.narrow ? "☏" : qsTr("☏ call")
                                     hoverColor: theme.colors.green || theme.accent
                                     hint: qsTr("Ctrl+T audio · Ctrl+Shift+T video")
                                     onClicked: backend.startCall("audio")
@@ -500,7 +541,7 @@ ApplicationWindow {
                                 HeaderButton {
                                     objectName: "muteButton"
                                     visible: backend.currentType !== "local" && (header.roomy || backend.currentMuted)
-                                    text: backend.currentMuted ? qsTr("⊘ muted") : "♪"
+                                    text: !backend.currentMuted ? "♪" : win.narrow ? "⊘" : qsTr("⊘ muted")
                                     active: backend.currentMuted
                                     hoverColor: theme.colors.orange || theme.colors.red || theme.accent
                                     hint: qsTr("Notifications on or off (Ctrl+Shift+N)")
@@ -508,7 +549,7 @@ ApplicationWindow {
                                 }
                                 HeaderButton {
                                     objectName: "listsButton"
-                                    visible: backend.currentType !== "local"
+                                    visible: !win.narrow && backend.currentType !== "local"
                                     text: qsTr("lists")
                                     hoverColor: theme.colors.magenta || theme.accent
                                     hint: "Ctrl+L"
@@ -516,8 +557,8 @@ ApplicationWindow {
                                 }
                                 HeaderButton {
                                     objectName: "attach"
-                                    text: qsTr("+ file")
-                                    hint: "Ctrl+O"
+                                    text: win.narrow ? "+" : qsTr("+ file")
+                                    hint: win.narrow ? qsTr("+ file") + " · Ctrl+O" : "Ctrl+O"
                                     onClicked: backend.chooseFiles()
                                 }
                             }
@@ -824,6 +865,8 @@ ApplicationWindow {
                         : qsTr("waiting for the phone")
                 }
                 Label {
+                    objectName: "keyHints"
+                    visible: !win.narrow
                     color: win.dim
                     font.pixelSize: Math.max(9, win.font.pixelSize - 2)
                     elide: Text.ElideRight

@@ -110,6 +110,8 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *switcher READ switcher CONSTANT)
     // The chats the left pane shows, after the filter.
     Q_PROPERTY(QObject *visibleChats READ visibleChats CONSTANT)
+    // Every chat, the latest message first, favourites or not.
+    Q_PROPERTY(QObject *recentChats READ recentChats CONSTANT)
     // all, direct (contacts and notes), group, unread
     Q_PROPERTY(QString filter READ filter WRITE setFilter NOTIFY filterChanged)
     // The user's lists (SimpleX chat tags): [{id, text, emoji}], and those of the open chat.
@@ -189,6 +191,7 @@ public:
     QObject *messages() { return &m_messages; }
     QObject *switcher() { return &m_switcher; }
     QObject *visibleChats() { return &m_visible; }
+    QObject *recentChats() { return &m_recent; }
     QString filter() const { return m_visible.filter(); }
     void setFilter(const QString &filter);
     bool loadingOlder() const { return m_loadingOlder; }
@@ -440,6 +443,7 @@ private:
     MessageModel m_messages;
     SwitcherModel m_switcher;
     ChatFilterModel m_visible;
+    QSortFilterProxyModel m_recent;
     bool m_loadingOlder = false;
     QSet<QString> m_exhausted;
     qint64 m_replyId = 0;

@@ -78,6 +78,9 @@ void Backend::watchChats() {
     m_shared->views << this;
     m_switcher.setSourceModel(&m_chats);
     m_visible.setSourceModel(&m_chats);
+    m_recent.setSortRole(ChatListModel::TimeRole);
+    m_recent.setSourceModel(&m_chats);
+    m_recent.sort(0, Qt::DescendingOrder);
     connect(&m_visible, &ChatFilterModel::countChanged, this, &Backend::currentChanged);
     connect(this, &Backend::currentChanged, this, &Backend::tagsChanged);
     connect(this, &Backend::currentChanged, this, &Backend::currentSettingsChanged);
