@@ -45,6 +45,7 @@ Rectangle {
             elide: Text.ElideRight
             color: bar.ink
             font.bold: true
+            textFormat: Text.PlainText
             text: bar.ringing ? (bar.call.media === "video" ? qsTr("Video call from %1") : qsTr("Audio call from %1")).arg(bar.call.name)
                 : bar.call.state === "connected" ? qsTr("In a call with %1 · %2").arg(bar.call.name).arg(bar.clock(bar.seconds))
                 : bar.call.state === "ringing" ? qsTr("Calling %1…").arg(bar.call.name)

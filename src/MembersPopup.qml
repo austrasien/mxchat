@@ -89,6 +89,7 @@ Popup {
                         font.bold: true
                     }
                     Label {
+                        textFormat: Text.PlainText
                         text: row.modelData.name + (row.modelData.fullName !== "" && row.modelData.fullName !== row.modelData.name ? " (" + row.modelData.fullName + ")" : "")
                         elide: Text.ElideRight
                         Layout.fillWidth: true

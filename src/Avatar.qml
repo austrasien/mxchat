@@ -57,6 +57,7 @@ Item {
         border.color: avatar.frame
         Label {
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: avatar.type === "group" ? "#" + avatar.initials[0] : avatar.type === "local" ? "*" : avatar.initials
             font.bold: true
             font.pixelSize: Math.max(8, Math.round(avatar.height * 0.38))

@@ -115,12 +115,14 @@ Popup {
                         font.bold: true
                     }
                     Label {
+                        textFormat: Text.PlainText
                         text: hit.name
                         font.bold: hit.ListView.isCurrentItem
                         color: theme.colors.bright_foreground || theme.foreground
                     }
                     Label {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: hit.preview
                         elide: Text.ElideRight
                         color: theme.colors.dark_foreground || theme.foreground

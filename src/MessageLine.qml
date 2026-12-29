@@ -186,6 +186,7 @@ Item {
                         // Ours need no name: the right side says it.
                         Label {
                             visible: !line.sent
+                            textFormat: Text.PlainText
                             text: line.author
                             color: theme.colors.magenta || theme.foreground
                             font.bold: true
@@ -211,6 +212,7 @@ Item {
                         Label {
                             id: quoteLabel
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: (line.quoteSent ? qsTr("you") : (line.quoteSender !== "" ? line.quoteSender : line.chatName)) + " : " + line.quoteText
                             elide: Text.ElideRight
                             maximumLineCount: 2
@@ -274,6 +276,7 @@ Item {
                         spacing: 8
                         Label {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: "▤ " + line.fileName
                             elide: Text.ElideMiddle
                             color: theme.colors.cyan || theme.accent

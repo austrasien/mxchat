@@ -390,6 +390,7 @@ ApplicationWindow {
                                 delegate: Label {
                                     required property var modelData
                                     objectName: "filter-" + modelData.key
+                                    textFormat: Text.PlainText
                                     text: modelData.label
                                     font.pixelSize: Math.max(9, win.font.pixelSize - 2)
                                     font.bold: backend.filter === modelData.key
@@ -481,6 +482,7 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 60
                                     horizontalAlignment: Text.AlignLeft
+                                    textFormat: Text.PlainText
                                     text: backend.currentName
                                     elide: Text.ElideRight
                                     font.bold: true
@@ -729,6 +731,7 @@ ApplicationWindow {
                                     elide: Text.ElideRight
                                     color: theme.colors.orange || theme.colors.yellow || theme.accent
                                     font.pixelSize: Math.max(9, win.font.pixelSize - 1)
+                                    textFormat: Text.PlainText
                                     text: qsTr("%1 is answering…").arg(backend.currentName)
                                 }
                             }
@@ -749,6 +752,7 @@ ApplicationWindow {
                                     elide: Text.ElideRight
                                     color: win.dim
                                     font.pixelSize: Math.max(9, win.font.pixelSize - 1)
+                                    textFormat: Text.PlainText
                                     text: backend.editId !== 0 ? qsTr("Editing: %1").arg(backend.replyText)
                                         : qsTr("Answering %1: %2").arg(backend.replyAuthor !== "" ? backend.replyAuthor : qsTr("you")).arg(backend.replyText)
                                 }
@@ -857,6 +861,7 @@ ApplicationWindow {
                     elide: Text.ElideRight
                     color: win.dim
                     font.pixelSize: Math.max(9, win.font.pixelSize - 2)
+                    textFormat: Text.PlainText
                     text: win.connected && !backend.answering ? qsTr("%1 does not answer · Ctrl+R for a new code").arg(backend.hostName)
                         : win.connected ? qsTr("connected to %1").arg(backend.hostName)
                         : backend.state === "error" ? qsTr("error")

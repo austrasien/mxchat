@@ -2414,6 +2414,18 @@ private slots:
             QVERIFY(at("barré").fontStrikeOut());
             QCOMPARE(at("ici").anchorHref(), QString("https://example.org/x"));
             grab("formats");
+            // Elsewhere what others wrote is never read as HTML.
+            int plain = 0;
+            std::function<void(QQuickItem *)> check = [&](QQuickItem *item) {
+                if (item->objectName() != "messageText" && item->property("text").toString().contains("café <b>")) {
+                    ++plain;
+                    QCOMPARE(item->property("textFormat").toInt(), int(Qt::PlainText));
+                }
+                for (QQuickItem *child : item->childItems())
+                    check(child);
+            };
+            check(window->contentItem());
+            QVERIFY(plain > 0);
             // A click on a secret opens it.
             QVERIFY(QMetaObject::invokeMethod(shown, "linkActivated", Q_ARG(QString, "mxchat:secret")));
             QTRY_COMPARE(reads(), QString("Le café <b> italique barré code *x* secret ici rouge"));

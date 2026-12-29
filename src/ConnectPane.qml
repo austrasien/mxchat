@@ -56,6 +56,7 @@ Item {
             visible: pane.phase === "verifying"
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
+            textFormat: Text.PlainText
             text: backend.sessionCode
             color: theme.accent
             font.bold: true
@@ -67,6 +68,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             color: pane.phase === "error" ? theme.foreground : pane.dim
+            textFormat: Text.PlainText
             text: pane.phase === "error" ? backend.errorText
                 : pane.phase === "pairing" ? qsTr("On the phone, open Use from desktop, then Link a desktop, and scan this code.")
                 : pane.phase === "waiting" ? qsTr("On the phone (%1), open Use from desktop: it connects by itself over Tailscale, or scan this code.").arg(backend.hostName)

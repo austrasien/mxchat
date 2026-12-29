@@ -45,6 +45,7 @@ Popup {
         LayoutMirroring.childrenInherit: true
 
         Label {
+            textFormat: Text.PlainText
             text: qsTr("Search in %1").arg(backend.currentName)
             font.bold: true
             color: theme.colors.bright_foreground || theme.foreground
@@ -100,6 +101,7 @@ Popup {
                         Layout.alignment: Qt.AlignTop
                     }
                     Label {
+                        textFormat: Text.PlainText
                         text: hit.modelData.sent ? qsTr("you") : (hit.modelData.sender || backend.currentName)
                         color: hit.modelData.sent ? theme.accent : (theme.colors.magenta || theme.foreground)
                         font.bold: true
@@ -107,6 +109,7 @@ Popup {
                     }
                     Label {
                         id: hitText
+                        textFormat: Text.PlainText
                         text: hit.modelData.text
                         wrapMode: Text.Wrap
                         maximumLineCount: 3

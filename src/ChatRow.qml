@@ -119,7 +119,8 @@ Item {
         }
         ToolTip.visible: row.folded && hover.hovered
         ToolTip.delay: 300
-        ToolTip.text: row.name + (row.number > 0 ? " · Ctrl+" + (row.number % 10) : "")
+        // A tooltip would read a name with tags as HTML.
+        ToolTip.text: row.name.replace(/</g, "‹") + (row.number > 0 ? " · Ctrl+" + (row.number % 10) : "")
     }
 
     // ── Unfolded: the number, the picture, two lines ─────────────────────────
@@ -160,6 +161,7 @@ Item {
                 Label {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignLeft  // the window's direction, not the name's
+                    textFormat: Text.PlainText
                     text: (row.favorite ? "★ " : "") + row.name + (row.muted ? " ⊘" : "")
                     elide: Text.ElideRight
                     font.bold: row.unread > 0 || row.current
@@ -193,6 +195,7 @@ Item {
             Label {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
+                textFormat: Text.PlainText
                 text: (row.previewSent ? "› " : "") + row.preview
                 elide: Text.ElideRight
                 maximumLineCount: 1

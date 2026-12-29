@@ -37,6 +37,7 @@ Popup {
         LayoutMirroring.childrenInherit: true
 
         Label {
+            textFormat: Text.PlainText
             text: qsTr("Lists for %1").arg(backend.currentName)
             font.bold: true
             color: theme.colors.bright_foreground || theme.foreground
@@ -59,6 +60,7 @@ Popup {
                 Layout.fillWidth: true
                 spacing: 10
                 Label {
+                    textFormat: Text.PlainText
                     text: (parent.member ? "[x] " : "[ ] ") + (modelData.emoji ? modelData.emoji + " " : "") + modelData.text
                     color: index === popup.index ? theme.accent : theme.foreground
                     font.bold: index === popup.index
