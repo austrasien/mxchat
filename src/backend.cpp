@@ -998,7 +998,7 @@ void Backend::replyTo(qint64 itemId) {
         return;
     m_editId = 0;
     m_replyId = itemId;
-    m_replyText = m->text.simplified();
+    m_replyText = m->plain().simplified();
     m_replyAuthor = m->sent ? QString() : (m->sender.isEmpty() ? currentName() : m->sender);
     emit replyChanged();
 }
@@ -1009,7 +1009,7 @@ void Backend::startEdit(qint64 itemId) {
         return;
     m_replyId = 0;
     m_editId = itemId;
-    m_replyText = m->text.simplified();
+    m_replyText = m->plain().simplified();
     m_replyAuthor.clear();
     emit replyChanged();
 }
@@ -1133,7 +1133,7 @@ bool Backend::send(const QString &text) {
     if (m_replyId) {
         composed.insert("quotedItemId", m_replyId);
         if (const Message *quoted = findMessage(m_replyId)) {
-            draft.quoteText = quoted->text;
+            draft.quoteText = quoted->plain();
             draft.quoteSent = quoted->sent;
             draft.quoteSender = quoted->sender;
         }
@@ -1480,7 +1480,7 @@ void Backend::notifyMessage(const QString &ref, const QJsonObject &chatInfo, con
     QString title = chatdata::nameOf(chatInfo);
     if (ref.startsWith('#') && !m.sender.isEmpty())
         title = m.sender + " · " + title;
-    QString body = m.fileName.isEmpty() || m.text != "[" + m.fileName + "]" ? m.text : "▤ " + m.fileName;
+    QString body = m.fileName.isEmpty() || m.text != "[" + m.fileName + "]" ? m.plain() : "▤ " + m.fileName;
     if (body.size() > 200)
         body = body.left(200) + "…";
     QDBusMessage call = QDBusMessage::createMethodCall("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
@@ -1767,7 +1767,7 @@ void Backend::search(const QString &query) {
             if (chatdata::isHidden(item))
                 continue;
             const Message m = chatdata::messageFrom(item);
-            results << QVariantMap{{"itemId", m.itemId}, {"text", m.text}, {"sent", m.sent},
+            results << QVariantMap{{"itemId", m.itemId}, {"text", m.plain()}, {"sent", m.sent},
                                    {"sender", m.sender}, {"time", m.time}};
         }
         m_searchResults = results;

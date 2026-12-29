@@ -32,6 +32,10 @@ Item {
     required property bool deleted
     required property string image
     required property string caption
+    // The text cut at its markup by the core, as SimpleX does; empty without any.
+    required property var formatted
+    // Whether a click opened what was sent as a secret.
+    property bool revealed: false
     // Pictures, videos, voice and files show what was written with them, if anything.
     readonly property bool media: ["image", "video", "voice", "file"].indexOf(line.kind) >= 0
     property string chatName: ""
@@ -60,12 +64,38 @@ Item {
     // Ours in grey, set apart from the people we talk with.
     readonly property color mine: Qt.alpha(theme.foreground, 0.55)
 
-    // The text as rich text, only so links can be clicked: everything else is escaped.
+    // The text as rich text, for its links and its formats: everything else is escaped.
+    function escaped(text) {
+        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\x22/g, "&quot;")
+    }
+    readonly property string linkColor: String(theme.colors.cyan || theme.accent)
+    function anchor(url, shown) {
+        return '<a href="' + escaped(url) + '" style="color:' + linkColor + '">' + escaped(shown) + '</a>'
+    }
     function linked(text) {
-        const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\x22/g, "&quot;")
-        const color = String(theme.colors.cyan || theme.accent)
-        const withLinks = escaped.replace(/\b(https?:\/\/[^\s<]+[^\s<.,;:!?)\]\x27])/g, '<a href="$1" style="color:' + color + '">$1</a>')
-        return '<span style="white-space: pre-wrap">' + withLinks + '</span>'
+        return escaped(text).replace(/\b(https?:\/\/[^\s<]+[^\s<.,;:!?)\]\x27])/g, '<a href="$1" style="color:' + linkColor + '">$1</a>')
+    }
+    function part(p) {
+        switch (p.type) {
+        case "bold": return "<b>" + linked(p.text) + "</b>"
+        case "italic": return "<i>" + linked(p.text) + "</i>"
+        case "strikeThrough": return "<s>" + linked(p.text) + "</s>"
+        // The font is the terminal's already: code stands out by its background.
+        case "snippet": return '<span style="background-color:' + String(theme.colors.selection || theme.colors.muted || "transparent") + '">' + escaped(p.text) + "</span>"
+        case "small": return '<span style="color:' + String(line.dim) + '; font-size:' + line.small + 'px">' + linked(p.text) + "</span>"
+        case "colored": return theme.colors[p.color] ? '<span style="color:' + String(theme.colors[p.color]) + '">' + linked(p.text) + "</span>" : linked(p.text)
+        case "command": case "mention": return '<span style="color:' + String(theme.accent) + '">' + escaped(p.text) + "</span>"
+        // Hidden until clicked, and again after another click.
+        case "secret": return '<a href="mxchat:secret" style="text-decoration:none; color:' + String(line.revealed ? theme.foreground : line.dim) + '">' + (line.revealed ? escaped(p.text) : "•••") + "</a>"
+        case "uri": return anchor(/^[a-z][a-z0-9+.-]*:/i.test(p.text) ? p.text : "https://" + p.text, p.text)
+        case "hyperLink": return /^(https?|mailto):/i.test(p.link) ? anchor(p.link, p.text) : escaped(p.text)
+        case "email": return anchor("mailto:" + p.text, p.text)
+        }
+        return linked(p.text)
+    }
+    function rich(text) {
+        const parts = line.deleted || !line.formatted || line.formatted.length === 0 ? linked(text) : line.formatted.map(part).join("")
+        return '<span style="white-space: pre-wrap">' + parts + '</span>'
     }
 
     function sizeText(bytes) {
@@ -206,13 +236,18 @@ Item {
                         objectName: "messageText"
                         Layout.fillWidth: true
                         visible: line.deleted || (line.media ? line.caption !== "" : line.text !== "")
-                        text: line.linked(line.deleted ? qsTr("deleted") : line.media ? line.caption : line.text)
+                        text: line.rich(line.deleted ? qsTr("deleted") : line.media ? line.caption : line.text)
                         readOnly: true
                         selectByMouse: true
                         wrapMode: TextEdit.Wrap
                         horizontalAlignment: line.sent ? TextEdit.AlignRight : TextEdit.AlignLeft
                         textFormat: TextEdit.RichText
-                        onLinkActivated: (link) => Qt.openUrlExternally(link)
+                        onLinkActivated: (link) => {
+                            if (link === "mxchat:secret")
+                                line.revealed = !line.revealed
+                            else
+                                Qt.openUrlExternally(link)
+                        }
                         HoverHandler { cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor }
                         // A click that selects nothing and follows no link asks for the reactions.
                         TapHandler {

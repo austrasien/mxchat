@@ -23,6 +23,8 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QTextDocument>
+#include <QTextCursor>
 #include <QtTest>
 
 #include "backend.h"
@@ -2361,6 +2363,64 @@ private slots:
             field->setProperty("text", "");
             backend.selectRef("@3");
             field->setProperty("text", "");
+        }
+
+        // Markup shows as formats, cut where the core cut it, and nowhere as stars.
+        {
+            backend.selectRef("@3");
+            QTRY_COMPARE(backend.currentRef(), QString("@3"));
+            QTest::qWait(200);
+            QJsonObject event = FakeCore::incomingText(3, "Bruno Keller", 9400,
+                                                       "Le *café <b>* _italique_ ~barré~ `code *x*` #secret# [ici](https://example.org/x) !1 rouge!");
+            QJsonObject result = event.value("result").toObject();
+            QJsonArray items = result.value("chatItems").toArray();
+            QJsonObject aci = items.at(0).toObject();
+            QJsonObject chatItem = aci.value("chatItem").toObject();
+            const auto format = [](const QString &type, const QString &text, QJsonObject more = {}) {
+                more.insert("type", type);
+                return QJsonObject{{"format", more}, {"text", text}};
+            };
+            const QJsonObject space{{"text", " "}};
+            chatItem.insert("formattedText", QJsonArray{
+                QJsonObject{{"text", "Le "}}, format("bold", "café <b>"), space, format("italic", "italique"), space,
+                format("strikeThrough", "barré"), space, format("snippet", "code *x*"), space, format("secret", "secret"), space,
+                format("hyperLink", "[ici](https://example.org/x)", {{"showText", "ici"}, {"linkUri", "https://example.org/x"}}), space,
+                format("colored", "rouge", {{"color", "red"}})});
+            aci.insert("chatItem", chatItem);
+            items.replace(0, aci);
+            result.insert("chatItems", items);
+            event.insert("result", result);
+            core->push(event);
+            QQuickItem *shown = nullptr;
+            std::function<void(QQuickItem *)> look = [&](QQuickItem *at) {
+                if (at->objectName() == "messageText" && at->property("text").toString().contains("italique"))
+                    shown = at;
+                for (QQuickItem *child : at->childItems())
+                    look(child);
+            };
+            QTRY_VERIFY((look(window->contentItem()), shown && shown->isVisible()));
+            const auto reads = [&] {
+                QTextDocument document;
+                document.setHtml(shown->property("text").toString());
+                return document.toPlainText();
+            };
+            QCOMPARE(reads(), QString("Le café <b> italique barré code *x* ••• ici rouge"));
+            QTextDocument document;
+            document.setHtml(shown->property("text").toString());
+            const auto at = [&](const QString &word) { return document.find(word).charFormat(); };
+            QVERIFY(at("café").fontWeight() > QFont::Normal);
+            QVERIFY(at("Le").fontWeight() <= QFont::Normal);
+            QVERIFY(at("italique").fontItalic());
+            QVERIFY(at("barré").fontStrikeOut());
+            QCOMPARE(at("ici").anchorHref(), QString("https://example.org/x"));
+            grab("formats");
+            // A click on a secret opens it.
+            QVERIFY(QMetaObject::invokeMethod(shown, "linkActivated", Q_ARG(QString, "mxchat:secret")));
+            QTRY_COMPARE(reads(), QString("Le café <b> italique barré code *x* secret ici rouge"));
+            // The list shows the words alone, and keeps the secret.
+            auto *latest = qobject_cast<QAbstractItemModel *>(backend.recentChats());
+            QTRY_COMPARE(latest->index(0, 0).data(ChatListModel::PreviewRole).toString(),
+                         QString("Le café <b> italique barré code *x* ••• ici rouge"));
         }
 
         // An answer to a long message, written on the phone: known only by its

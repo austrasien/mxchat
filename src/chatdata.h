@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDateTime>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QVariantList>
@@ -45,9 +46,15 @@ struct Message {
     bool forwarded = false;  // meta.itemForwarded: a copy from another chat
     bool mentionsMe = false;  // the core's userMention: someone named me in a group
     QString caption;  // what the sender wrote with a picture or a file, or ""
+    // The text as the core split it at its markup: [{text, type, color, link}], type
+    // and the rest only where there is one; empty for a text without any.
+    QVariantList formatted;
     QString imagePreview;  // the small data: URI an image or video carries
     // none, offered (can be received), receiving, received, sending, sent, error
     QString fileState;
+
+    // The text without its markup, for a line that shows no format; a secret stays one.
+    QString plain() const;
 
     bool operator==(const Message &o) const {
         return itemId == o.itemId && text == o.text && sent == o.sent && sender == o.sender && time == o.time
@@ -55,7 +62,7 @@ struct Message {
                && quoteText == o.quoteText && quoteSender == o.quoteSender && quoteSent == o.quoteSent
                && reactions == o.reactions && fileName == o.fileName && fileSize == o.fileSize && fileId == o.fileId
                && filePath == o.filePath && fileSource == o.fileSource && forwarded == o.forwarded
-               && mentionsMe == o.mentionsMe && caption == o.caption && imagePreview == o.imagePreview
+               && mentionsMe == o.mentionsMe && caption == o.caption && formatted == o.formatted && imagePreview == o.imagePreview
                && fileState == o.fileState;
     }
     bool operator!=(const Message &o) const { return !(*this == o); }
@@ -75,6 +82,10 @@ QString typeOf(const QJsonObject &chatInfo);
 QString nameOf(const QJsonObject &chatInfo);
 // The chat\'s profile picture, a data: URL as the core keeps it, or empty.
 QString imageOf(const QJsonObject &chatInfo);
+
+// A core's formattedText, as Message::formatted keeps it, and the text it reads as.
+QVariantList formattedFrom(const QJsonArray &formattedText);
+QString plainFrom(const QVariantList &formatted);
 
 Message messageFrom(const QJsonObject &chatItem);
 // The fork's filter: technical messages starting with "⚙️ MX" are never shown.

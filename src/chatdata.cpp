@@ -4,6 +4,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 
+QString Message::plain() const {
+    // A text of our own ("[image]", a file's name) has no markup.
+    return formatted.isEmpty() || text != caption ? text : chatdata::plainFrom(formatted);
+}
+
 namespace chatdata {
 
 QString typeOf(const QJsonObject &chatInfo) { return chatInfo.value("type").toString(); }
@@ -71,6 +76,37 @@ QString describe(const QJsonObject &chatItem) {
     return chatItem.value("meta").toObject().value("itemText").toString();
 }
 
+QVariantList formattedFrom(const QJsonArray &formattedText) {
+    QVariantList parts;
+    for (const QJsonValue &v : formattedText) {
+        const QJsonObject o = v.toObject();
+        const QJsonObject format = o.value("format").toObject();
+        QVariantMap part{{"text", o.value("text").toString()}};
+        const QString type = format.value("type").toString();
+        if (!type.isEmpty())
+            part.insert("type", type);
+        if (type == "colored")
+            part.insert("color", format.value("color").toString());
+        if (type == "hyperLink") {
+            part.insert("link", format.value("linkUri").toString());
+            const QString shown = format.value("showText").toString();
+            if (!shown.isEmpty())
+                part.insert("text", shown);
+        }
+        parts << part;
+    }
+    return parts;
+}
+
+QString plainFrom(const QVariantList &formatted) {
+    QString text;
+    for (const QVariant &v : formatted) {
+        const QVariantMap part = v.toMap();
+        text += part.value("type").toString() == "secret" ? QStringLiteral("•••") : part.value("text").toString();
+    }
+    return text;
+}
+
 Message messageFrom(const QJsonObject &chatItem) {
     const QJsonObject meta = chatItem.value("meta").toObject();
     const QJsonObject dir = chatItem.value("chatDir").toObject();
@@ -93,6 +129,7 @@ Message messageFrom(const QJsonObject &chatItem) {
     const QString mcType = content.value("msgContent").toObject().value("type").toString();
     m.imagePreview = content.value("msgContent").toObject().value("image").toString();
     m.caption = content.value("msgContent").toObject().value("text").toString();
+    m.formatted = formattedFrom(chatItem.value("formattedText").toArray());
     if (contentType == "sndMsgContent" || contentType == "rcvMsgContent")
         m.kind = mcType.isEmpty() ? QStringLiteral("text") : mcType;
     else
@@ -100,7 +137,8 @@ Message messageFrom(const QJsonObject &chatItem) {
 
     const QJsonObject quote = chatItem.value("quotedItem").toObject();
     if (!quote.isEmpty()) {
-        m.quoteText = quote.value("content").toObject().value("text").toString();
+        const QVariantList formatted = formattedFrom(quote.value("formattedText").toArray());
+        m.quoteText = formatted.isEmpty() ? quote.value("content").toObject().value("text").toString() : plainFrom(formatted);
         const QJsonObject qdir = quote.value("chatDir").toObject();
         const QString qtype = qdir.value("type").toString();
         m.quoteSent = qtype.endsWith("Snd");
@@ -178,7 +216,7 @@ ChatEntry entryFrom(const QJsonObject &chat) {
         if (isHidden(item))
             continue;
         const Message m = messageFrom(item);
-        e.preview = m.text.simplified();
+        e.preview = m.plain().simplified();
         e.previewSent = m.sent;
         e.time = m.time;
         break;

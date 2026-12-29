@@ -102,7 +102,7 @@ void ChatListModel::bump(const QString &ref, const ChatEntry &fallback, const Me
         row = 0;
     }
     ChatEntry &c = m_chats[row];
-    c.preview = last.text.simplified();
+    c.preview = last.plain().simplified();
     c.previewSent = last.sent;
     c.time = last.time;
     if (countUnread)
@@ -208,6 +208,7 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const {
     case DeletedRole: return m.deleted;
     case ImageRole: return m.imagePreview;
     case CaptionRole: return m.caption;
+    case FormattedRole: return m.formatted;
     case SameAuthorRole: {
         if (row == 0)
             return false;
@@ -226,7 +227,8 @@ QHash<int, QByteArray> MessageModel::roleNames() const {
             {SameAuthorRole, "sameAuthor"}, {KindRole, "kind"}, {QuoteTextRole, "quoteText"},
             {QuoteSenderRole, "quoteSender"}, {QuoteSentRole, "quoteSent"}, {ReactionsRole, "reactions"},
             {FileNameRole, "fileName"}, {FileSizeRole, "fileSize"}, {FileStateRole, "fileState"},
-            {FileIdRole, "fileId"}, {DeletedRole, "deleted"}, {ImageRole, "image"}, {CaptionRole, "caption"}};
+            {FileIdRole, "fileId"}, {DeletedRole, "deleted"}, {ImageRole, "image"}, {CaptionRole, "caption"},
+            {FormattedRole, "formatted"}};
 }
 
 void MessageModel::reset(const QList<Message> &items) {

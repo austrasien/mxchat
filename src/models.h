@@ -56,7 +56,7 @@ class MessageModel : public QAbstractListModel {
 public:
     enum Role { ItemIdRole = Qt::UserRole + 1, TextRole, SentRole, SenderRole, TimeRole, StatusRole, EditedRole, ForwardedRole,
                 NewDayRole, SameAuthorRole, KindRole, QuoteTextRole, QuoteSenderRole, QuoteSentRole, ReactionsRole,
-                FileNameRole, FileSizeRole, FileStateRole, FileIdRole, DeletedRole, ImageRole, CaptionRole };
+                FileNameRole, FileSizeRole, FileStateRole, FileIdRole, DeletedRole, ImageRole, CaptionRole, FormattedRole };
 
     using QAbstractListModel::QAbstractListModel;
 
