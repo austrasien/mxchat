@@ -256,6 +256,20 @@ QByteArray readFrame(QTcpSocket &socket, quint8 *opcode = nullptr) {
 
 }  // namespace ws
 
+// Counts the message list's changes of height, and stops a loop of them.
+class HeightCounter : public QObject {
+    Q_OBJECT
+public:
+    explicit HeightCounter(int *changes) : m_changes(changes) {}
+public slots:
+    void count() {
+        if (++*m_changes > 3000)
+            qFatal("the message list never settles after a resize");
+    }
+private:
+    int *m_changes;
+};
+
 class MessagesXTests : public QObject {
     Q_OBJECT
 
@@ -1969,6 +1983,55 @@ private slots:
             }
         }
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    // A resize once sent the message list round for ever, eating memory: moving
+    // to the end from within the layout changed the height it was following.
+    void resizingALongChatSettles() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        Fonts fonts(dir.path(), "/bin/false");
+        auto core = std::make_shared<FakeCore>();
+        Backend backend(core, dir.path() + "/data");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fonts", &fonts);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.start();
+        QTRY_COMPARE(backend.state(), QString("connected"));
+        auto *messages = item(window->contentItem(), "messages");
+        QVERIFY(messages);
+        backend.selectRef("@1");
+        // Lines of very different heights, so the estimate is often wrong.
+        for (int i = 0; i < 100; ++i)
+            core->push(FakeCore::incomingText(1, "Alice Martin", 20000 + i, QString("Un message assez long. ").repeated(1 + (i * 37) % 200)));
+        QTRY_VERIFY(messages->property("count").toInt() >= 100);
+        QVERIFY(QMetaObject::invokeMethod(messages, "toEnd"));
+
+        // The loop never gives the hand back: only a count from inside can tell.
+        int changes = 0;
+        HeightCounter counter(&changes);
+        connect(messages, SIGNAL(contentHeightChanged()), &counter, SLOT(count()));
+        const int widths[] = {2274, 384, 1130, 760, 320, 2274, 639, 641, 320, 1130, 384};
+        for (int round = 0; round < 44; ++round) {
+            changes = 0;
+            const QSize size(widths[round % 11], round % 3 ? 1532 : 460 + (round * 271) % 1000);
+            window->resize(size);
+            QTRY_COMPARE(window->size(), size);
+            QTest::qWait(40);
+        }
+        // And it still shows the newest line.
+        QTRY_VERIFY(messages->property("atYEnd").toBool());
+        changes = 0;
+        QTest::qWait(500);
+        QVERIFY2(changes < 5, qPrintable(QString("still moving: %1 changes at rest").arg(changes)));
     }
 
     void windowLoadsAndAnswersTheKeyboard() {

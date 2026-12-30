@@ -576,7 +576,9 @@ ApplicationWindow {
                                 clip: true
                                 model: backend.messages
                                 boundsBehavior: Flickable.StopAtBounds
-                                cacheBuffer: 2000
+                                // Wide enough that long lines, growing as they are laid out,
+                                // do not push the newest one out of what is kept.
+                                cacheBuffer: 12000
                                 currentIndex: -1
                                 highlightFollowsCurrentItem: false
                                 keyNavigationEnabled: false
@@ -626,7 +628,7 @@ ApplicationWindow {
                                         messages.positionViewAtIndex(count, ListView.Beginning)
                                     }
                                 }
-                                function toEnd() { positionViewAtEnd(); stick = true }
+                                function toEnd() { follows = 0; positionViewAtEnd(); stick = true }
                                 // A chat opens at its first unread message, else at the newest.
                                 function openAtUnread() {
                                     const row = backend.firstUnreadRow()
@@ -647,8 +649,21 @@ ApplicationWindow {
                                     })
                                 }
                                 // Lines are measured as they are made: the end moves while the
-                                // newest ones settle, so the view follows it.
-                                onContentHeightChanged: if (stick) positionViewAtEnd()
+                                // newest ones settle, so the view follows it. Never from within
+                                // the layout, nor once there: each move changes the estimated
+                                // height again, and a resize could go round for ever.
+                                onContentHeightChanged: if (stick) Qt.callLater(followEnd)
+                                // Tries since the end was last reached: a list that will not
+                                // settle is left where it is rather than chased for ever.
+                                property int follows: 0
+                                onWidthChanged: follows = 0
+                                onHeightChanged: follows = 0
+                                function followEnd() {
+                                    if (!stick || atYEnd)
+                                        follows = 0
+                                    else if (++follows <= 20)
+                                        positionViewAtEnd()
+                                }
                                 function page(direction) {
                                     moved = true
                                     contentY = Math.max(originY, Math.min(contentY + direction * height * 0.85, originY + contentHeight - height))
